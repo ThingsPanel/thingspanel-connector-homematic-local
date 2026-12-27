@@ -1,0 +1,1 @@
+Disposable official Linux v1.4.10 acceptance (pinned AMD64 Agent and lab-only signed operator catalog), standalone Grid 2001 and Plug 2010 synthetic CCU fixtures. Actual native XML-RPC GET-paramset, discovery/binding, current/history epoch seconds, online, recovery and scoped unbind. Only local fixtures/credentials, no real hardware, registry or market release.
