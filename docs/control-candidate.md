@@ -12,7 +12,7 @@
 - 固定 SDK v1.1.0 的 HTTP CommandHandler 缺入站鉴权（见项目进度中的惰性探针），本实现**不实现**该接口，SDK HTTP 写路径继续拒绝。
 - 实际 stock 1.4.10 所用 CE v1.4.9 源 333504939eac3723af937ed5e5171f3ecc3a0dc1，owner.go 436–542 和 plugin_owner.go 156–189 等包含每设备 voucher 专属 scope；项目 manifest 固定 prefix `plugin/homematic-local/`。本地 candidate 只接受 service identifier 精确为 homematic-local；设备绑定时平台 SDK 鉴权 list 的外层 device_number、enabled、active 由独立字段接收，不信任 voucher 内仿造的权限字段。每设备原有 MQTT token 的 clean session 连接仅订阅 `plugin/homematic-local/devices/command/<actual platform device_number>/+`。正确命令：`{"method":"set_power","params":{"value":true}}`（只允许 boolean true/false），从独立 ThingsPanel 设备命令定义触发；不允许任意 method/参数/通道。回执到 `devices/command/response/<message_id>`，ACK 0 仅独立读回后，失败 ACK 1 not_confirmed。
 - 每次请求先以实际 runtime Bearer 重新获取 service/access/list，验证当前设备 ID、外层设备号、状态、原 voucher/配置、设备 token 全部一致，再在厂家元数据验证后、setValue 前重新取一次。认证失败立即停止该控制会话。解绑/配置/凭据轮换取消 worker。保留消息、错误topic、重复ID、无效 JSON、额外键/重复字段/越权 target、并发排队均拒绝；最多4096个ID/绑定会话，满后失败关闭，避免内存无界（由管理员刷新绑定/更新会话）。Broker 自身保护命令 TTL；candidate 20秒有界命令，无自动重试。
-- 平台自身 broker 真正 voucher ACL、stock 插件安装、ThingsPanel UI 创建命令、路由/回执、current/history/online/解绑和跨租户/撤销拒绝在此候选中尚未经真实 v1.4.10 控制模拟整体验收。不能拿旧只读CI或本机 Mosquitto ACL替代这一项。控制路由完成后才考虑新版本镜像/封面/说明以及正式提交。
+- 平台自身 broker 真正 voucher ACL、stock 插件安装、ThingsPanel UI 创建命令、路由/回执、current/history/online/解绑和跨租户/撤销拒绝在此候选中已在源码02294fe的 stock v1.4.10 合成设备 CI52343865689 通过；实际两次开/关命令持久回执、独立读回/当前/历史/在线与权限拒绝，未声称直接观测前置 SUBACK 或真实设备。该次测试含临时测试CA层，不是已签名发布镜像验收。控制路由完成后才考虑新版本镜像/封面/说明以及正式提交。
 
 ## 测试
 - `go test -race -count=1 -v ./...`：真实 localhost TLS CCU 合成协议 on/off 和独立物理输出&监测读取；错误通道/型号/父设备/不可写操作位/非BOOL/值域/错误ACK/fault/不匹配/超时/读回类型/凭据/序列/明文/宽CIDR/证书/写前撤销拒绝，单次写无重试。

@@ -16,7 +16,7 @@ spec:
     integration_kind: service_access
   envVars:
     LOG_LEVEL: "info"
-    SERVICE_SYNC_INTERVAL: "60s"
+    SERVICE_SYNC_INTERVAL: "10s"
     HOMEMATIC_ALLOWED_CIDRS: ""
   resources:
     cpuRequest: "100m"
