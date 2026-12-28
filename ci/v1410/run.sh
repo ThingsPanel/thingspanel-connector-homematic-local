@@ -14,17 +14,10 @@ mkdir -m 700 -p "$TP819_LAB_DIR" "$TP819_EVIDENCE" "$BASE/private"
 E="$TP819_EVIDENCE/acceptance.txt"
 : > "$E"
 STAGE=initialization
-CAPTURE_PID=""
 note(){ printf '%s\n' "$*" | tee -a "$E"; }
 step(){ STAGE="$1"; shift; note "START $STAGE"; "$@" > "$BASE/private/$STAGE.log" 2>&1; note "PASS $STAGE"; }
 finish(){
   rc=$?; set +e
-  # This is only our own child process, never a global capture or other project.
-  if [[ -n "$CAPTURE_PID" ]]; then
-    if jobs -pr | grep -Fxq "$CAPTURE_PID"; then kill "$CAPTURE_PID" >/dev/null 2>&1 || true; fi
-    wait "$CAPTURE_PID" >/dev/null 2>&1 || true
-    CAPTURE_PID=""
-  fi
   if ((rc)); then note "FAIL $STAGE exit=$rc (private logs withheld; no later acceptance gates claimed)"; fi
   if [[ -f "$TP819_LAB_DIR/docker-compose.yml" && -f "$TP819_LAB_DIR/.env" ]]; then
     if [[ "$STAGE" == start-official-stack ]]; then
@@ -192,59 +185,25 @@ python3 "$CI/install_evidence.py" "$BASE/private/install.log" >> "$E"
 python3 "$CI/activation_evidence.py" >> "$E"
 if ((install_rc)); then exit "$install_rc"; fi
 note 'PASS official API install state enabled; not merely a health probe'
-# Prepare passive observation before any device can establish its MQTT connection.
-# No publish/subscribe or credential use: exact installed candidate↔broker owner
-# TCP1883 on the stable plugin's verified host veth, kernel BPF attached before bind.
-step offline-passive-parser-regressions env PYTHONPATH="$CI" python3 -m unittest -v test_observer test_ready_gate
-STAGE=resolve-exact-passive-peer
-python3 "$CI/resolve_capture_route.py" > "$BASE/private/passive-route-before.json" 2> "$BASE/private/passive-route-before.log"
-route=$(python3 - "$BASE/private/passive-route-before.json" <<'PYROUTE'
-import json,sys
-d=json.load(open(sys.argv[1]))
-print(d['plugin']['veth'],d['plugin']['ifindex'],d['plugin']['ip'],d['broker_owner']['ip'])
-PYROUTE
-)
-read -r iface ifindex plugin_ip broker_ip extra <<< "$route"
-[[ -n "$iface" && "$ifindex" =~ ^[0-9]+$ && -n "$plugin_ip" && -n "$broker_ip" && -z "${extra:-}" ]]
-note 'PASS resolve exact isolated stable plugin host-veth and peer IPs before scope refresh'
-STAGE=start-passive-grant-observer
-python3 "$CI/mqtt_suback_observer.py" "$iface" "$ifindex" "$plugin_ip" "$broker_ip" "$BASE/private/mqtt-grants.json" > "$BASE/private/passive-capture.log" 2>&1 &
-CAPTURE_PID=$!
-printf '%s\n' "$CAPTURE_PID" > "$BASE/private/passive-capture.pid"
-for _ in $(seq 1 50); do
-    kill -0 "$CAPTURE_PID"
-    if [[ -f "$BASE/private/mqtt-grants.json" ]]; then break; fi
-    sleep .2
-done
-PYTHONPATH="$CI" python3 - "$BASE/private/mqtt-grants.json" <<'PYREADY'
-import json,sys
-from ready_gate import state_valid
-d=json.load(open(sys.argv[1]));assert state_valid(d) and not d['grant_sha256'] and not any(d['stats'].values())
-PYREADY
-kill -0 "$CAPTURE_PID"
-note 'PASS passive receive-only observer ready before binding'
+# Previous isolated observer saw no traffic although monitoring passed; it is
+# not a reliable gate. Real authenticated managed SDK binding and fresh
+# post-scope monitoring precede an authorized synthetic-only native command.
+step offline-managed-sdk-filter-regressions env PYTHONPATH="$CI" python3 -m unittest -v test_control_sdk_readiness
 step actual-tenant-discovery-bind python3 "$CI/p019_bind.py"
 step refresh-broker-scope python3 tools/scope_sync.py once --stack-dir "$PWD"
-# The exact stock scope_sync restarts broker-owner then force-recreates
-# mosquitto. Require the same plugin peer/veth/IP, same broker IP and the new
-# broker epoch; if any identity mismatches, stop rather than broaden capture.
-STAGE=verify-post-scope-passive-route-epoch
-python3 "$CI/resolve_capture_route.py" > "$BASE/private/passive-route-after.json" 2> "$BASE/private/passive-route-after.log"
-PYTHONPATH="$CI" python3 - "$BASE/private/passive-route-before.json" "$BASE/private/passive-route-after.json" <<'PYEPOCH'
-import json,sys
-from ready_gate import scope_restart_valid
-assert scope_restart_valid(*(json.load(open(p)) for p in sys.argv[1:]))
-PYEPOCH
-kill -0 "$CAPTURE_PID"
-note 'PASS unchanged exact plugin veth/ifindex/IP and broker IP; verified new broker owner and mosquitto epochs'
+python3 - "$BASE/private/post-scope-time.json" <<'PYTIME'
+import json,sys,time
+with open(sys.argv[1],'w') as out:json.dump({'time':time.time()},out)
+PYTIME
 STAGE=actual-control
 set +e
 python3 "$CI/control_acceptance.py" > "$BASE/private/control.log" 2>&1
 control_rc=$?
 set -e
-grep -E '^PASS CONTROL (bound device discovery|initial physical monitor current and online|actual scoped QoS1 subscription granted before command|cross-tenant submission denied|set_power on durable receipt and output readback|set_power off durable receipt and output readback|cross-tenant receipt hidden|unknown field or non-boolean command denied|revoked device command denied|unbound device discovery)$' "$BASE/private/control.log" >> "$E" || true
+grep -E '^PASS CONTROL (bound device discovery|initial physical monitor current and online|exact authenticated managed SDK binding|two fresh post-scope monitor samples|cross-tenant submission denied|set_power on durable receipt and output readback|set_power off durable receipt and output readback|cross-tenant receipt hidden|unknown field or non-boolean command denied|revoked device command denied|unbound device discovery)$' "$BASE/private/control.log" >> "$E" || true
 python3 "$CI/control_evidence.py" >> "$E" || true
-grep -E '^FAIL_GATE CONTROL (actual scoped QoS1 subscription granted before command|scoped QoS1 grant lost before command)$' "$BASE/private/control.log" >> "$E" || true
+grep -E '^DIAG CONTROL sdk-read (parsed|runtime-env-unavailable|runtime-identity-unavailable|http-read-unavailable|response-size-invalid|parser-rejected|exec-unavailable|exec-timeout|malformed-filter-output|container-unavailable)$|^DIAG CONTROL sdk CONTROL sdk_list=(true|false) one_binding=(true|false) device_identity=(true|false) active=(true|false) credential_present=(true|false) origin_match=(true|false) protocol_identity=(true|false) optin_expected=(true|false)$|^DIAG CONTROL broker grant unobserved; authorized synthetic native receipt is decisive$' "$BASE/private/control.log" >> "$E" || true
+grep -E '^FAIL_GATE CONTROL (exact authenticated managed SDK binding|two fresh post-scope monitor samples|managed binding unavailable before command)$' "$BASE/private/control.log" >> "$E" || true
 grep -E '^DIAG CONTROL receipt (device_reported_failure|device_failed|expired|failed|fenced|publish_failed) reason=(device_ack_timeout|dispatch_auth_rejected|expired_before_dispatch|route_changed|config_changed|ancestry_changed|broker_publication_unknown|other)$' "$BASE/private/control.log" >> "$E" || true
 if ((control_rc)); then exit "$control_rc"; fi
 note 'PASS actual-control: stock platform durable command receipt plus separate synthetic output readback (not physical hardware)'

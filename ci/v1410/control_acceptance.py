@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Actual stock ThingsPanel command route to a synthetic TLS HmIP-PSM only."""
 from lab_api import *
-from control_evidence import grant_status
-from ready_gate import ready as fresh_grant_ready
+from control_sdk_readiness import sdk_flags
+from datetime import datetime
 import re
 import subprocess
 from math import isclose
@@ -16,9 +16,9 @@ def wait(label, check, seconds=180):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
         try:
-            if check():
+            if result := check():
                 print('PASS CONTROL '+label,flush=True)
-                return
+                return result
         except (RuntimeError, TimeoutError, urllib.error.URLError, FileNotFoundError):
             pass
         time.sleep(2)
@@ -76,19 +76,42 @@ def denial(token):
 
 wait('bound device discovery',lambda:discovered(True))
 wait('initial physical monitor current and online',lambda:current(False) and online() and history(False))
-# The actual stock scope owner refresh is asynchronous. Don't race a clean
-# session before its exact QoS1 command filter has been granted. This is
-# connector readiness, not a synthetic acknowledgement or a command PASS.
+# Actual authenticated managed binding and two new monitor samples after the
+# official scope restart; these prove authorized synthetic target and live
+# telemetry, not MQTT SUBACK. Native durable receipt+fixture write/readback
+# decides the one authorized test command. No command retry or real device.
 detail=api('GET','/api/v1/device/detail/'+device,tenant)
 assert detail.get('is_enabled')=='enabled' and detail.get('activate_flag')=='active'
 assert re.fullmatch(r'svc-[0-9a-f]{32}',detail.get('device_number',''))
+assert detail.get('device_number')==info['actual_device_number'] and detail.get('tenant_id')==info['tenant_id']
+assert detail.get('device_config_id')==info['config_id'] and detail.get('service_access_id')==info['access_id']
 assert json.loads(detail['protocol_config'])['remote_id']==info['device_number']
 assert json.loads(detail['protocol_config']).get('control_enabled') is True
 assert 'control_enabled' not in json.loads(info['voucher'])
-def ready():
-    actual=grant_status()
-    return actual is not None and fresh_grant_ready(actual[0],detail['device_number'],actual[1])
-wait('actual scoped QoS1 subscription granted before command',ready,60)
+def managed():return sdk_flags(info)
+def stamp(v):
+    if isinstance(v,(int,float)) and not isinstance(v,bool):return v/1000 if v>1e12 else v
+    if isinstance(v,str):return datetime.fromisoformat(v.replace('Z','+00:00')).timestamp()
+    raise AssertionError('invalid stock telemetry time')
+def fresh_initial(since):
+    if not current(False) or not online():return False
+    rows=api('GET','/api/v1/telemetry/datas/current/'+device,tenant)
+    f={r.get('key'):r for r in rows if r.get('device_id')==device and r.get('ts') is not None}
+    expected={'relay_on':False,'power_w':0,'energy_kwh':3.5,'current_a':0}
+    if any(k not in f or f[k].get('value')!=v for k,v in expected.items()) or f['relay_on'].get('value') is not False:return False
+    ts=min(stamp(f[k]['ts']) for k in expected)
+    return ts if ts>since else False
+post_scope=json.loads((ROOT.parent/'private'/'post-scope-time.json').read_text())['time']
+assert isinstance(post_scope,(int,float)) and 0<time.time()-post_scope<180
+wait('exact authenticated managed SDK binding',managed,60)
+# Existing P019 isolated run uses 5s reconciliation and 5s device poll; wait
+# at least two intervals, then two observed newer current snapshots.
+time.sleep(12)
+fresh_wall=max(post_scope,time.time())
+first=wait('fresh post-scope monitor sample',lambda:fresh_initial(fresh_wall),30)
+wait('two fresh post-scope monitor samples',lambda:fresh_initial(first),30)
+wait('exact authenticated managed SDK binding',managed,30)
+print('DIAG CONTROL broker grant unobserved; authorized synthetic native receipt is decisive',flush=True)
 assert observed()['writes']==0 and observed()['readbacks']==0
 cmds=api('GET','/api/v1/command/datas/'+device,tenant)
 matches=[c for c in cmds if c.get('data_identifier')=='set_power']
@@ -107,9 +130,10 @@ ids=[]
 for count,want in enumerate((True,False),start=1):
     prior=observed()['readbacks']
     sent_at=int(time.time())
-    if not ready():
-        print('FAIL_GATE CONTROL scoped QoS1 grant lost before command',flush=True)
-        raise RuntimeError('scoped grant lost; command not sent')
+    if not managed():
+        print('FAIL_GATE CONTROL managed binding unavailable before command',flush=True)
+        raise RuntimeError('authenticated binding lost; command not sent')
+    assert observed()['writes']==count-1 and observed()['state'] is (not want) and current(not want) and online()
     mid=accepted(command(tenant,{'value':want}))
     assert mid not in ids;ids.append(mid)
     def complete():

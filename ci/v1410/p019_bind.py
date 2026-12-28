@@ -50,7 +50,7 @@ for task,profile,port,meter,expected,recovery in [
     detail=api('GET','/api/v1/device/detail/'+bound['id'],tenant)
     assert json.loads(detail['protocol_config'])==pc
     assert 'control_enabled' not in cfg
-    state[task]={'device_id':bound['id'],'device_number':number,'voucher':voucher,'expected':expected,'recovery':recovery}
+    state[task]={'device_id':bound['id'],'device_number':number,'voucher':voucher,'expected':expected,'recovery':recovery,'config_id':cid,'access_id':aid,'actual_device_number':detail['device_number'],'tenant_id':detail['tenant_id']}
     save_private('p019-bound-ids.json',state)
 assert len({v['device_id'] for v in state.values()})==3
 print('BIND COMPLETE')
