@@ -1,6 +1,13 @@
 # P019 验收记录
 - 查重：GitHub ThingsPanel 261 repos；无 Homematic native，发现已存在 thingspanel-device-connector-homeassistant（HA REST /api/states/ + HA WebSocket state_changed；不是直接 CCU XML-RPC），开放 PR 0；本机无同名；公开市场可见20条无 native CCU（未公开记录不可排除），P001 HTTP GET 无固定 XML-RPC POST。
-- 官方说明 https://homematic-ip.com/sites/default/files/downloads/HM_XmlRpc_API.pdf §4.2.6 getParamset(address,VALUES)；补充 HMIP_XmlRpc_API_Addendum.pdf。同 EVCC 458a0261dd771587cf944ce4dc2971eade9f9942 templates/definition/meter/homematic.yaml、charger/homematic.yaml、meter/homematic/connection.go、types_test.go：BidCos-RF 网表 IEC_POWER W、IEC_ENERGY_COUNTER kWh，HmIP POWER W、ENERGY_COUNTER Wh、CURRENT mA、可选 STATE。仅计量/状态，不复刻写入方法。
+- 官方说明 https://homematic-ip.com/sites/default/files/downloads/HM_XmlRpc_API.pdf §4.2.6 getParamset(address,VALUES)；补充 HMIP_XmlRpc_API_Addendum.pdf。同 EVCC 458a0261dd771587cf944ce4dc2971eade9f9942 templates/definition/meter/homematic.yaml、charger/homematic.yaml、meter/homematic/connection.go、types_test.go：BidCos-RF 网表 IEC_POWER W、IEC_ENERGY_COUNTER kWh，HmIP POWER W、ENERGY_COUNTER Wh、CURRENT mA、可选 STATE。该初期监测范围仅计量/状态；1.0.2 独立新增窄范围控制说明见 [control-candidate.md](control-candidate.md)。
 - XML 真实编码、grid/plug 单位倍率、负功率、0 与缺字段区别、XML fault/重复/异常响应拒绝；实际模拟原生 POST getParamset 固定方法和独立地址/通道、Basic 凭据、禁止跳转或未授权地址。
 - SDK 真实 HTTP health/form/discovery 控制拒绝，身份隔离；模拟平台认证/namespace/device token 轮换/断线恢复/解绑，真实本机隔离 Mosquitto telemetry/online。
-- 离线测试证据见 test-results.txt；物理真机、正式平台签名安装/完整历史等尚未验收；正式镜像未发布，未提交市场。
+- 初期离线测试证据见 test-results.txt。以下是 1.0.2 的后续发布及验收记录。
+
+
+## 1.0.2 已完成的独立验收（2026-12-29）
+- 源码 a1ab86ebeb09bb52fa2e065ebaf937877c458489，源 PR #1 合并 3d7aec8f512f9ca15490c6412fd4db6cd93dde29，源树一致。双架构不可变镜像：索引 `sha256:bb76a8e0b90f566832c57bf357c4e62d208333c63c682bdf481888021ad66137`。
+- 1.0.2 原始正式签名镜像：官方 v1.0.10/catalog 1.6.6 默认 Pages 实际下载及按需安装；[CI 52363211495](https://github.com/ThingsPanel/thingspanel-installer/actions/runs/52363211495)（原版 ThingsPanel 1.4.10，AMD64），实际安装 enabled/healthy，缺少 CIDR 时不启动，拒绝非法网段（包含 IPv4/IPv6 /0），接受明确授权的隔离目标 CIDR；原始镜像非 root、只读运行，无测试 CA 覆盖、应用字节与候选一致。GRID/PLUG 两原始合成监测 profile 的发现/绑定、当前值/历史、在线、恢复及解绑通过。独立归档 SHA-256 `07ca9f3ba06351c09dd2c7b9c6496a19cc98bd0bbc1a73734659faa66702cda5`；验收记录 SHA-256 `80190c07cba46766de4315921f702d00d5881e54041e68af0356ccad2214d781`。
+- 同一生产应用二进制的合成控制：在独立测试 CA 派生环境中，[CI 52350444665](https://github.com/ThingsPanel/thingspanel-connector-homematic-local/actions/runs/52350444665) 通过真实原版平台的两条授权 ON/OFF 持久回执、独立合成输出反馈，错字段/非布尔/跨租户/撤权拒绝及监测恢复解绑；生产应用 SHA-256 `ecafb85bc5b85d15f5887eb083803cfaf1bd384bcd27d02797a0554904f571e5` 不变。直接前置 SUBACK 未观测，不能据此宣称原始签名镜像正向 HTTPS 控制测试通过。验收记录 SHA-256 `6da92a42dc1f8f7f18fe127032c7b7c8a1f9694323e90911eae206cf6f6be53b`。
+- 真机、实际固件与现场负载及独立实际断线控制拒绝尚未验收；原始签名镜像的正向 HTTPS 控制亦未验证。正式签名目录发布不同于资源中心版本审批，本记录形成时 1.0.2 市场更新尚待提交及审批。
