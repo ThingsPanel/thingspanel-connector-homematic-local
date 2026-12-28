@@ -83,6 +83,8 @@ detail=api('GET','/api/v1/device/detail/'+device,tenant)
 assert detail.get('is_enabled')=='enabled' and detail.get('activate_flag')=='active'
 assert re.fullmatch(r'svc-[0-9a-f]{32}',detail.get('device_number',''))
 assert json.loads(detail['protocol_config'])['remote_id']==info['device_number']
+assert json.loads(detail['protocol_config']).get('control_enabled') is True
+assert 'control_enabled' not in json.loads(info['voucher'])
 def ready():
     actual=grant_status()
     return actual is not None and fresh_grant_ready(actual[0],detail['device_number'],actual[1])

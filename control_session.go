@@ -45,7 +45,7 @@ type psmControlSession struct {
 
 func controlOptIn(cfg map[string]any) bool { on, ok := cfg["control_enabled"].(bool); return ok && on }
 func controlBinding(cfg map[string]any) bool {
-	return value(cfg, "_platform_enabled") == "enabled" && value(cfg, "_platform_active") == "active" && topicAtom.MatchString(value(cfg, "_platform_device_number"))
+	return value(cfg, "_platform_enabled") == "enabled" && value(cfg, "_platform_active") == "active" && value(cfg, "_platform_tenant_id") != "" && topicAtom.MatchString(value(cfg, "_platform_device_number"))
 }
 
 // A fixed-category eligibility result is useful for a failed platform
@@ -59,6 +59,9 @@ func controlEligibility(h *handler, token string, c endpointConfig, cfg map[stri
 	}
 	if value(cfg, "_platform_active") != "active" {
 		return "inactive"
+	}
+	if value(cfg, "_platform_tenant_id") == "" {
+		return "tenant"
 	}
 	if !topicAtom.MatchString(value(cfg, "_platform_device_number")) {
 		return "number"
@@ -252,11 +255,25 @@ func (s *psmControlSession) process(topic string, payload []byte, retained bool,
 	}
 	ack(id, e == nil)
 }
+
+// A broken publish invalidates only that connection's grant. The session
+// remains available for a fresh broker-authorized subscription next poll.
+func (s *psmControlSession) invalidate(client mqtt.Client) {
+	if s == nil {
+		return
+	}
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	if s.subClient == client {
+		s.subGranted = false
+		s.subClient = nil
+	}
+}
 func (s *psmControlSession) Handle(client mqtt.Client, msg mqtt.Message) {
 	s.subMu.Lock()
 	ready := s.subGranted && s.subClient == client
 	s.subMu.Unlock()
-	if !ready || s.ctx.Err() != nil {
+	if !ready || !client.IsConnectionOpen() || s.ctx.Err() != nil {
 		return
 	}
 	slog.Info("P019 control scoped message received")

@@ -59,7 +59,7 @@ func mockControlSession(t *testing.T) (*psmControlSession, *atomic.Int32, *atomi
 		case 7:
 			activation = "inactive"
 		}
-		return map[string]any{"id": "platform-id", "device_number": number, "is_enabled": st, "activate_flag": activation, "voucher": map[string]any{"username": token}, "protocol_config": map[string]any{"remote_id": endpointID(c), "device_number": endpointID(c)}}
+		return map[string]any{"id": "platform-id", "tenant_id": "synthetic-tenant", "device_number": number, "is_enabled": st, "activate_flag": activation, "voucher": map[string]any{"username": token}, "protocol_config": map[string]any{"remote_id": endpointID(c), "device_number": endpointID(c), "control_enabled": mode.Load() != 8}}
 	}
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -110,11 +110,11 @@ func TestControlBindingAndFreshAuth(t *testing.T) {
 	if len(events) != 1 || writes.Load() != 1 {
 		t.Fatal("bad topic, retained delivered")
 	}
-	for _, i := range []int32{1, 2, 3, 5, 6, 7, 4} {
+	for _, i := range []int32{1, 2, 3, 5, 6, 7, 8, 4} {
 		mode.Store(i)
 		send(fmt.Sprintf("negative%d", i))
 	}
-	if writes.Load() != 1 || len(events) != 8 {
+	if writes.Load() != 1 || len(events) != 9 {
 		t.Fatal(writes.Load(), events)
 	}
 	for _, e := range events[1:] {
@@ -125,7 +125,7 @@ func TestControlBindingAndFreshAuth(t *testing.T) {
 	mode.Store(0)
 	s.Close()
 	send("after-delete")
-	if writes.Load() != 1 || len(events) != 8 {
+	if writes.Load() != 1 || len(events) != 9 {
 		t.Fatal("closed binding command")
 	}
 }
@@ -380,6 +380,7 @@ func TestControlEligibilityFixedCategories(t *testing.T) {
 		{"control_enabled", false, "opt_in"},
 		{"_platform_enabled", "disabled", "disabled"},
 		{"_platform_active", "inactive", "inactive"},
+		{"_platform_tenant_id", "", "tenant"},
 		{"_platform_device_number", "bad/number", "number"},
 	} {
 		cfg := clone(s.cfg)
@@ -400,5 +401,110 @@ func TestControlEligibilityFixedCategories(t *testing.T) {
 	h.info.RuntimeToken = ""
 	if controlEligibility(h, s.token, s.c, s.cfg) != "managed_identity" {
 		t.Fatal("identity")
+	}
+}
+
+// An authenticated access voucher is not a grant for each bound device.
+// Scope is explicit Boolean true only in that exact managed device protocol;
+// another row's opt-in, malformed flag, or callback metadata cannot inherit it.
+func TestManagedPerBindingOptInAndCallbackIsolation(t *testing.T) {
+	s, mode, _, writes := mockControlSession(t)
+	voucher := clone(s.cfg)
+	voucher["control_enabled"] = true // legacy/global flag deliberately ignored
+	other := map[string]any{"id": "other", "tenant_id": "synthetic-tenant", "device_number": "other-platform", "is_enabled": "enabled", "activate_flag": "active", "voucher": map[string]any{"username": "other-token"}, "protocol_config": map[string]any{"remote_id": endpointID(s.c), "device_number": endpointID(s.c), "control_enabled": true}}
+	wanted := map[string]any{"id": s.id, "tenant_id": "synthetic-tenant", "device_number": s.number, "is_enabled": "enabled", "activate_flag": "active", "voucher": map[string]any{"username": s.token}}
+	for _, flag := range []any{nil, false, "true", float64(1), map[string]any{"value": true}} {
+		protocol := map[string]any{"remote_id": endpointID(s.c), "device_number": endpointID(s.c)}
+		if flag != nil {
+			protocol["control_enabled"] = flag
+		}
+		wanted["protocol_config"] = protocol
+		got, tok := platformConfig(voucher, wanted)
+		// Another binding is independently opted in; it may not authorize this one.
+		otherCfg, _ := platformConfig(voucher, other)
+		if !controlOptIn(otherCfg) || controlOptIn(got) || tok != s.token {
+			t.Fatal("binding flag inherited")
+		}
+		c, e := parseConfig(got)
+		if e != nil || c.control || c.host != s.c.host {
+			t.Fatal("compatible monitoring no longer available", e)
+		}
+		if newPSMControlSession(context.Background(), s.h, s.id, tok, c, got) != nil {
+			t.Fatal("unauthorized managed binding")
+		}
+	}
+	wanted["protocol_config"] = map[string]any{"remote_id": endpointID(s.c), "device_number": endpointID(s.c), "control_enabled": true}
+	got, tok := platformConfig(voucher, wanted)
+	c, e := parseConfig(got)
+	if e != nil || !c.control || tok != s.token || !controlBinding(got) {
+		t.Fatal("legitimate exact managed optin rejected", e)
+	}
+	cb := callbackMonitorConfig(got)
+	if controlOptIn(cb) || controlBinding(cb) {
+		t.Fatal("callback could grant control")
+	}
+	c, e = parseConfig(cb)
+	if e != nil || c.control {
+		t.Fatal("callback monitoring compatibility", e)
+	}
+	// Revoke only the managed device opt-in while legacy voucher remains true.
+	mode.Store(8)
+	var ackCount int
+	s.process(cmdPrefix+s.number+"/revoked-per-binding", []byte(validPower), false, func(_ string, ok bool) {
+		ackCount++
+		if ok {
+			t.Fatal("revoked positive receipt")
+		}
+	})
+	if writes.Load() != 0 || ackCount != 1 {
+		t.Fatal("revoked binding mutated")
+	}
+	s.Close()
+	s.process(cmdPrefix+s.number+"/revoked-per-binding", []byte(validPower), false, func(_ string, _ bool) { t.Fatal("closed generation replay ack") })
+	if writes.Load() != 0 {
+		t.Fatal("closed generation mutated")
+	}
+}
+
+type failedPubToken struct{ mqtt.Token }
+
+func (failedPubToken) WaitTimeout(time.Duration) bool { return false }
+func (failedPubToken) Error() error                   { return nil }
+
+type failedPubClient struct {
+	mqtt.Client
+	disconnected int
+	published    int
+}
+
+func (c *failedPubClient) IsConnected() bool      { return c.disconnected == 0 }
+func (c *failedPubClient) IsConnectionOpen() bool { return c.disconnected == 0 }
+func (c *failedPubClient) Disconnect(uint)        { c.disconnected++ }
+func (c *failedPubClient) Publish(string, byte, bool, interface{}) mqtt.Token {
+	c.published++
+	return failedPubToken{}
+}
+
+// Model the real Paho condition where IsConnected remains true while a
+// QoS1 publish fails to return PUBACK. Old candidate left stale connection and
+// grant; working stock P045 disconnects and resets this unhealthy connection.
+func TestPublishFailureInvalidatesConnectionAndGrant(t *testing.T) {
+	s, _, _, writes := mockControlSession(t)
+	stale := &failedPubClient{}
+	var client mqtt.Client = stale
+	s.h.info.MQTTBroker = "tcp://127.0.0.1:1" // never dialed: stale connected client is provided.
+	s.subClient = stale
+	s.subGranted = true
+	if e := s.h.publish(context.Background(), s.id, s.token, nil, &client, s); e == nil {
+		t.Fatal("lost PUBACK accepted")
+	}
+	if client != nil || stale.disconnected != 1 || stale.published != 1 || s.subGranted || s.subClient != nil || s.ctx.Err() != nil {
+		t.Fatal("stale connection/grant not invalidated")
+	}
+	// A queued callback from the failed connection must not process or retry
+	// a write, even with the exact topic (nil msg is intentionally not read).
+	s.Handle(stale, nil)
+	if writes.Load() != 0 {
+		t.Fatal("stale callback produced mutation")
 	}
 }

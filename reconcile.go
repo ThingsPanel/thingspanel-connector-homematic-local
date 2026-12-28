@@ -69,9 +69,9 @@ func reconcileOnce(ctx context.Context, platform *sdk.PlatformClient, h *handler
 			}
 			cfg, token := platformConfig(voucher, dev)
 			if old, ok := current[id]; !ok || tokens[id] != token {
-				err = h.OnDeviceAdd(ctx, sdk.DeviceAddRequest{DeviceID: id, DeviceConfig: cfg, AccessToken: token})
+				err = h.replace(id, token, cfg)
 			} else if !sameConfig(old, cfg) {
-				err = h.OnConfigUpdate(ctx, sdk.ConfigUpdateRequest{DeviceID: id, DeviceConfig: cfg})
+				err = h.replace(id, token, cfg)
 			} else {
 				err = nil
 			}
@@ -116,17 +116,22 @@ func platformConfig(voucher map[string]any, dev map[string]any) (map[string]any,
 	if cfg == nil {
 		cfg = map[string]any{}
 	}
-	for _, key := range []string{"_platform_device_number", "_platform_enabled", "_platform_active", "device_number"} {
+	for _, key := range []string{"_platform_device_number", "_platform_enabled", "_platform_active", "_platform_tenant_id", "device_number", "control_enabled"} {
 		delete(cfg, key)
 	}
 	protocol := parseMap(dev["protocol_config"])
 	cfg["remote_id"] = protocol["remote_id"]
+	// Only exact per-device protocol opt-in from authenticated managed list.
+	if protocol["control_enabled"] == true {
+		cfg["control_enabled"] = true
+	}
 	if n := value(protocol, "device_number"); n != "" {
 		cfg["device_number"] = n
 	}
 	cfg["_platform_device_number"] = value(dev, "device_number")
 	cfg["_platform_enabled"] = value(dev, "is_enabled")
 	cfg["_platform_active"] = value(dev, "activate_flag")
+	cfg["_platform_tenant_id"] = value(dev, "tenant_id")
 	token, _ := parseMap(dev["voucher"])["username"].(string)
 	return cfg, token
 }
