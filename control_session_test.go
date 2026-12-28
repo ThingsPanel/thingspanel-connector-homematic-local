@@ -366,3 +366,39 @@ func TestSubscriptionDeniedThenGranted(t *testing.T) {
 		t.Fatal("expected one authorized command")
 	}
 }
+
+func TestControlEligibilityFixedCategories(t *testing.T) {
+	s, _, _, _ := mockControlSession(t)
+	if reason := controlEligibility(s.h, s.token, s.c, s.cfg); reason != "" {
+		t.Fatal(reason)
+	}
+	for _, tc := range []struct {
+		key    string
+		value  any
+		reason string
+	}{
+		{"control_enabled", false, "opt_in"},
+		{"_platform_enabled", "disabled", "disabled"},
+		{"_platform_active", "inactive", "inactive"},
+		{"_platform_device_number", "bad/number", "number"},
+	} {
+		cfg := clone(s.cfg)
+		cfg[tc.key] = tc.value
+		if got := controlEligibility(s.h, s.token, s.c, cfg); got != tc.reason {
+			t.Fatal(got)
+		}
+	}
+	if controlEligibility(s.h, "", s.c, s.cfg) != "voucher" {
+		t.Fatal("voucher")
+	}
+	c := s.c
+	c.timeout = 11 * time.Second
+	if controlEligibility(s.h, s.token, c, s.cfg) != "upstream" {
+		t.Fatal("timeout")
+	}
+	h := newHandler(s.h.info, s.h.allow)
+	h.info.RuntimeToken = ""
+	if controlEligibility(h, s.token, s.c, s.cfg) != "managed_identity" {
+		t.Fatal("identity")
+	}
+}

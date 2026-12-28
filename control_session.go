@@ -47,10 +47,42 @@ func controlOptIn(cfg map[string]any) bool { on, ok := cfg["control_enabled"].(b
 func controlBinding(cfg map[string]any) bool {
 	return value(cfg, "_platform_enabled") == "enabled" && value(cfg, "_platform_active") == "active" && topicAtom.MatchString(value(cfg, "_platform_device_number"))
 }
+
+// A fixed-category eligibility result is useful for a failed platform
+// acceptance without exposing identities, configuration values or credentials.
+func controlEligibility(h *handler, token string, c endpointConfig, cfg map[string]any) string {
+	if !controlOptIn(cfg) {
+		return "opt_in"
+	}
+	if value(cfg, "_platform_enabled") != "enabled" {
+		return "disabled"
+	}
+	if value(cfg, "_platform_active") != "active" {
+		return "inactive"
+	}
+	if !topicAtom.MatchString(value(cfg, "_platform_device_number")) {
+		return "number"
+	}
+	if h.info.BackendURL == "" || h.info.RuntimeToken == "" || h.info.ServiceIdentifier != "homematic-local" {
+		return "managed_identity"
+	}
+	if token == "" {
+		return "voucher"
+	}
+	if c.timeout > 10*time.Second || validateControlEndpoint(c, h.allow) != nil {
+		return "upstream"
+	}
+	return ""
+}
 func newPSMControlSession(ctx context.Context, h *handler, id, token string, c endpointConfig, cfg map[string]any) *psmControlSession {
-	if !controlOptIn(cfg) || !controlBinding(cfg) || h.info.BackendURL == "" || h.info.RuntimeToken == "" || h.info.ServiceIdentifier != "homematic-local" || token == "" || c.timeout > 10*time.Second || validateControlEndpoint(c, h.allow) != nil {
+	if reason := controlEligibility(h, token, c, cfg); reason != "" {
+		// Fixed rejection category only for explicitly requested controls.
+		if controlOptIn(cfg) || c.control {
+			slog.Warn("P019 control entitlement rejected " + reason)
+		}
 		return nil
 	}
+	slog.Info("P019 control entitlement ready")
 	ctx, stop := context.WithCancel(ctx)
 	s := &psmControlSession{ctx: ctx, stop: stop, h: h, id: id, token: token, number: value(cfg, "_platform_device_number"), cfg: clone(cfg), c: c, seen: map[string]bool{}}
 	s.vendor = func(ctx context.Context, want bool, auth func(context.Context) error) error {

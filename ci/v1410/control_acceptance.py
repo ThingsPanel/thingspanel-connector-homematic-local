@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Actual stock ThingsPanel command route to a synthetic TLS HmIP-PSM only."""
 from lab_api import *
+from control_evidence import milestones
+import re
 import subprocess
 from math import isclose
 
@@ -72,6 +74,22 @@ def denial(token):
 
 wait('bound device discovery',lambda:discovered(True))
 wait('initial physical monitor current and online',lambda:current(False) and online() and history(False))
+# The actual stock scope owner refresh is asynchronous. Don't race a clean
+# session before its exact QoS1 command filter has been granted. This is
+# connector readiness, not a synthetic acknowledgement or a command PASS.
+detail=api('GET','/api/v1/device/detail/'+device,tenant)
+assert detail.get('is_enabled')=='enabled' and detail.get('activate_flag')=='active'
+assert re.fullmatch(r'svc-[0-9a-f]{32}',detail.get('device_number',''))
+assert json.loads(detail['protocol_config'])['remote_id']==info['device_number']
+def ready():
+    try:
+        counts=milestones()
+    except (subprocess.SubprocessError,RuntimeError,ValueError,OSError):
+        return False
+    # This isolated installation has exactly one explicitly opted-in control
+    # binding; no other fixture may produce a grant.
+    return counts['entitlement_ready']>0 and counts['sub_granted']>0
+wait('actual scoped QoS1 subscription granted before command',ready,60)
 assert observed()['writes']==0 and observed()['readbacks']==0
 cmds=api('GET','/api/v1/command/datas/'+device,tenant)
 matches=[c for c in cmds if c.get('data_identifier')=='set_power']
@@ -95,7 +113,17 @@ for count,want in enumerate((True,False),start=1):
     def complete():
         r=receipt(tenant,mid)
         if r.get('status') in ('device_reported_failure','device_failed','expired','failed','fenced','publish_failed'):
-            print('DIAG CONTROL receipt '+r['status'],flush=True)
+            reasons={
+                'device acknowledgement timed out':'device_ack_timeout',
+                'caller or command configuration no longer authorized':'dispatch_auth_rejected',
+                'expired before dispatch':'expired_before_dispatch',
+                'route changed before dispatch':'route_changed',
+                'command configuration changed before dispatch':'config_changed',
+                'device ancestry changed before dispatch':'ancestry_changed',
+                'broker publication outcome unknown':'broker_publication_unknown',
+                'command configuration changed after acceptance':'config_changed',
+            }
+            print('DIAG CONTROL receipt '+r['status']+' reason='+reasons.get(r.get('error_message',''),'other'),flush=True)
             raise AssertionError('positive command failed durable receipt')
         x=observed()
         return (r.get('status')=='device_reported_success' and r.get('message_id')==mid and r.get('device_id')==device and x['writes']==count and x['state'] is want and x['readbacks']>prior and x['last_method']=='setValue' and x['last_address']=='00000000000001:3' and x['last_parameter']=='STATE' and current(want) and history(want,sent_at) and online())
