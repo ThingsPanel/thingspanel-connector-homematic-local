@@ -18,3 +18,6 @@
 - `go test -race -count=1 -v ./...`：真实 localhost TLS CCU 合成协议 on/off 和独立物理输出&监测读取；错误通道/型号/父设备/不可写操作位/非BOOL/值域/错误ACK/fault/不匹配/超时/读回类型/凭据/序列/明文/宽CIDR/证书/写前撤销拒绝，单次写无重试。
 - 真实本机隔离 Mosquitto 用三个测试身份 ACL 模拟 scoped route；foreign voucher 命令被阻止，平台允许命令收到唯一 ACK，重复不二次写。SDK 鉴权 list 模拟绑定状态和取消，HTTP SDK 不接受写。实际 CE 安全契约源来自上述 tag；并非真实 CE 运行结果。
 - `go vet ./...`、`go build`，原只读回归与 MQTT 监测均保留。没有真实 CCU 调用。
+
+### Scoped broker grant timing
+A successful Paho SUBACK packet does not necessarily grant its topic filter (return code 0x80 means denied). Control readiness requires the exact one-filter QoS1 result; rejection does not stop telemetry or permanently cancel an otherwise authorized binding. Each ordinary bounded telemetry polling cycle retries the same exact scoped filter if needed, and incoming command packets are ignored until the current connection has a granted subscription. No command retry is added. A real loopback Paho packet test denies the first subscription, grants the second, proves the denied-path packet cannot mutate the vendor simulator, then confirms one successful command/receipt on the unchanged connection.

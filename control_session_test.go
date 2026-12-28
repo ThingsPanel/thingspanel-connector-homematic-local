@@ -16,6 +16,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 	sdk "github.com/thingspanel/device-connector-sdk-go"
 )
 
@@ -245,5 +246,123 @@ func TestControlDefaultOffAndNoVoucherAuthority(t *testing.T) {
 	got, _ := platformConfig(voucher, map[string]any{"id": s.id})
 	if controlBinding(got) {
 		t.Fatal("voucher forged platform control authorization")
+	}
+}
+
+// The actual Paho wire result may be a denied SUBACK with nil Error(). This
+// small loopback packet fixture denies once, grants the same exact filter on
+// the next cycle and checks one genuine command/result over the same connection.
+func TestSubscriptionDeniedThenGranted(t *testing.T) {
+	s, _, _, writes := mockControlSession(t)
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	sendGranted := make(chan struct{})
+	got := make(chan error, 1)
+	go func() {
+		conn, e := l.Accept()
+		if e != nil {
+			got <- e
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		packet, e := packets.ReadPacket(conn)
+		if e != nil {
+			got <- e
+			return
+		}
+		if _, ok := packet.(*packets.ConnectPacket); !ok {
+			got <- fmt.Errorf("expected CONNECT")
+			return
+		}
+		ca := packets.NewControlPacket(packets.Connack).(*packets.ConnackPacket)
+		if e = ca.Write(conn); e != nil {
+			got <- e
+			return
+		}
+		for _, qos := range []byte{0x80, 1} {
+			packet, e = packets.ReadPacket(conn)
+			if e != nil {
+				got <- e
+				return
+			}
+			sub, ok := packet.(*packets.SubscribePacket)
+			if !ok || len(sub.Topics) != 1 || sub.Topics[0] != s.Topic() || len(sub.Qoss) != 1 || sub.Qoss[0] != 1 {
+				got <- fmt.Errorf("unexpected scoped subscribe")
+				return
+			}
+			ack := packets.NewControlPacket(packets.Suback).(*packets.SubackPacket)
+			ack.MessageID = sub.MessageID
+			ack.ReturnCodes = []byte{qos}
+			if e = ack.Write(conn); e != nil {
+				got <- e
+				return
+			}
+			if qos == 0x80 {
+				// A denied subscription is not a capability even if a transport packet appears.
+				cmd := packets.NewControlPacket(packets.Publish).(*packets.PublishPacket)
+				cmd.TopicName = cmdPrefix + s.number + "/denied"
+				cmd.Payload = []byte(validPower)
+				if e = cmd.Write(conn); e != nil {
+					got <- e
+					return
+				}
+			}
+		}
+		<-sendGranted
+		cmd := packets.NewControlPacket(packets.Publish).(*packets.PublishPacket)
+		cmd.TopicName = cmdPrefix + s.number + "/allowed"
+		cmd.Payload = []byte(validPower)
+		if e = cmd.Write(conn); e != nil {
+			got <- e
+			return
+		}
+		packet, e = packets.ReadPacket(conn)
+		if e != nil {
+			got <- e
+			return
+		}
+		result, ok := packet.(*packets.PublishPacket)
+		if !ok || result.TopicName != "devices/command/response/allowed" || string(result.Payload) != "{\"result\":0}" {
+			got <- fmt.Errorf("unexpected command receipt")
+			return
+		}
+		ack := packets.NewControlPacket(packets.Puback).(*packets.PubackPacket)
+		ack.MessageID = result.MessageID
+		got <- ack.Write(conn)
+	}()
+	client := mqtt.NewClient(mqtt.NewClientOptions().AddBroker("tcp://" + l.Addr().String()).SetClientID("p019-denied-suback").SetCleanSession(true).SetAutoReconnect(false).SetOrderMatters(false))
+	con := client.Connect()
+	if !con.WaitTimeout(4*time.Second) || con.Error() != nil {
+		t.Fatal("mock broker connect")
+	}
+	defer client.Disconnect(100)
+	if s.Subscribe(client) || s.ctx.Err() != nil {
+		t.Fatal("denial was treated as granted or permanently cancelled")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if writes.Load() != 0 {
+		t.Fatal("command executed without granted subscription")
+	}
+	if !s.Subscribe(client) {
+		t.Fatal("next-cycle retry not granted")
+	}
+	if !s.Subscribe(client) {
+		t.Fatal("stable grant lost")
+	} // no extra network SUBSCRIBE
+	close(sendGranted)
+	select {
+	case e := <-got:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no genuine receipt")
+	}
+	if writes.Load() != 1 {
+		t.Fatal("expected one authorized command")
 	}
 }

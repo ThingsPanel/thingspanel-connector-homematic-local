@@ -288,8 +288,10 @@ func (h *handler) publish(ctx context.Context, id, token string, s *sample, clie
 			return errors.New("MQTT connection failed")
 		}
 		*client = next
-		control.Subscribe(next)
 	}
+	// Scope publication is asynchronous; retry the exact denied MQTT filter
+	// at the next bounded polling cycle without disrupting monitoring.
+	control.Subscribe(*client)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

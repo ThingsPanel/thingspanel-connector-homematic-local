@@ -193,6 +193,8 @@ python3 "$CI/control_acceptance.py" > "$BASE/private/control.log" 2>&1
 control_rc=$?
 set -e
 grep -E '^PASS CONTROL (bound device discovery|initial physical monitor current and online|cross-tenant submission denied|set_power on durable receipt and output readback|set_power off durable receipt and output readback|cross-tenant receipt hidden|unknown field or non-boolean command denied|revoked device command denied|unbound device discovery)$' "$BASE/private/control.log" >> "$E" || true
+python3 "$CI/control_evidence.py" >> "$E" || true
+grep -E '^DIAG CONTROL receipt (device_reported_failure|device_failed|expired|failed|fenced|publish_failed)$' "$BASE/private/control.log" >> "$E" || true
 if ((control_rc)); then exit "$control_rc"; fi
 note 'PASS actual-control: stock platform durable command receipt plus separate synthetic output readback (not physical hardware)'
 STAGE=actual-readback-unbind

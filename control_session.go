@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"regexp"
 	"strings"
 	"sync"
@@ -30,6 +31,9 @@ type psmControlSession struct {
 	stop              context.CancelFunc
 	mu                sync.Mutex
 	seenMu            sync.Mutex
+	subMu             sync.Mutex
+	subClient         mqtt.Client
+	subGranted        bool
 	seen              map[string]bool
 	h                 *handler
 	id, token, number string
@@ -194,22 +198,36 @@ func (s *psmControlSession) process(topic string, payload []byte, retained bool,
 
 	want, e := parsePowerCommand(payload)
 	if e != nil {
+		slog.Info("P019 control command invalid")
 		ack(id, false)
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
 	defer cancel()
 	if s.fresh(ctx) != nil {
+		slog.Warn("P019 control managed authorization rejected")
 		ack(id, false)
 		return
 	}
 	e = s.vendor(ctx, want, s.fresh)
+	if e != nil {
+		slog.Warn("P019 control vendor operation unconfirmed")
+	} else {
+		slog.Info("P019 control vendor output independently confirmed")
+	}
 	if s.ctx.Err() != nil {
 		return
 	}
 	ack(id, e == nil)
 }
 func (s *psmControlSession) Handle(client mqtt.Client, msg mqtt.Message) {
+	s.subMu.Lock()
+	ready := s.subGranted && s.subClient == client
+	s.subMu.Unlock()
+	if !ready || s.ctx.Err() != nil {
+		return
+	}
+	slog.Info("P019 control scoped message received")
 	s.process(msg.Topic(), msg.Payload(), msg.Retained(), func(id string, ok bool) {
 		payload := `{"result":1,"errcode":"not_confirmed"}`
 		if ok {
@@ -219,20 +237,49 @@ func (s *psmControlSession) Handle(client mqtt.Client, msg mqtt.Message) {
 			return
 		}
 		t := client.Publish("devices/command/response/"+id, 1, false, payload)
-		_ = t.WaitTimeout(3 * time.Second)
+		if !t.WaitTimeout(3*time.Second) || t.Error() != nil {
+			slog.Warn("P019 control receipt publish unavailable")
+			return
+		}
+		if ok {
+			slog.Info("P019 control receipt success published")
+		} else {
+			slog.Info("P019 control receipt failure published")
+		}
 	})
 }
-func (s *psmControlSession) Subscribe(client mqtt.Client) {
-	if s == nil {
-		return
+func (s *psmControlSession) Subscribe(client mqtt.Client) bool {
+	if s == nil || s.ctx.Err() != nil || client == nil || !client.IsConnected() {
+		return false
 	}
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	if s.subGranted && s.subClient == client {
+		return true
+	}
+	s.subClient = client
+	s.subGranted = false
 	t := client.Subscribe(s.Topic(), 1, s.Handle)
 	if !t.WaitTimeout(4*time.Second) || t.Error() != nil {
-		s.stop()
-		return
+		slog.Warn("P019 control scoped subscription unavailable")
+		return false
 	}
-	if sub, ok := t.(*mqtt.SubscribeToken); !ok || sub.Result()[s.Topic()] != 1 {
-		s.stop()
+	// Paho may report nil Token.Error even if SUBACK denies this filter.
+	// Retry the exact filter next telemetry cycle rather than cancel the
+	// binding before the official broker scope refresh has caught up.
+	sub, ok := t.(*mqtt.SubscribeToken)
+	if !ok || !controlSubscriptionGranted(s.Topic(), sub.Result()) {
+		slog.Warn("P019 control scoped subscription denied")
+		return false
 	}
-
+	if s.ctx.Err() != nil {
+		return false
+	}
+	s.subGranted = true
+	slog.Info("P019 control scoped subscription granted")
+	return true
+}
+func controlSubscriptionGranted(filter string, result map[string]byte) bool {
+	qos, ok := result[filter]
+	return ok && len(result) == 1 && qos == 1
 }

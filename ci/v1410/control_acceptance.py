@@ -36,10 +36,10 @@ def current(want):
     f={r.get('key'):r.get('value') for r in rows if r.get('device_id')==device and r.get('ts') is not None}
     return f.get('relay_on') is want and f.get('power_w')==(250 if want else 0) and f.get('energy_kwh')==3.5 and f.get('current_a')==(2.25 if want else 0)
 
-def history(want):
+def history(want,since=None):
     now=int(time.time())
     for key,value in [('relay_on',want),('power_w',250 if want else 0)]:
-        rows=api('GET','/api/v1/telemetry/datas/history',tenant,query={'device_id':device,'key':key,'start_time':now-600,'end_time':now+1})
+        rows=api('GET','/api/v1/telemetry/datas/history',tenant,query={'device_id':device,'key':key,'start_time':now-600 if since is None else since,'end_time':now+1})
         def match(r):
             got=r.get('value')
             eq=(got is value) if isinstance(value,bool) else not isinstance(got,bool) and isinstance(got,(int,float)) and isclose(got,value,rel_tol=0,abs_tol=1e-8)
@@ -89,13 +89,16 @@ print('PASS CONTROL cross-tenant submission denied',flush=True)
 ids=[]
 for count,want in enumerate((True,False),start=1):
     prior=observed()['readbacks']
+    sent_at=int(time.time())
     mid=accepted(command(tenant,{'value':want}))
     assert mid not in ids;ids.append(mid)
     def complete():
         r=receipt(tenant,mid)
-        if r.get('status') in ('device_reported_failure','device_failed','expired','failed','fenced','publish_failed'):raise AssertionError('positive command failed durable receipt')
+        if r.get('status') in ('device_reported_failure','device_failed','expired','failed','fenced','publish_failed'):
+            print('DIAG CONTROL receipt '+r['status'],flush=True)
+            raise AssertionError('positive command failed durable receipt')
         x=observed()
-        return (r.get('status')=='device_reported_success' and r.get('message_id')==mid and r.get('device_id')==device and x['writes']==count and x['state'] is want and x['readbacks']>prior and x['last_method']=='setValue' and x['last_address']=='00000000000001:3' and x['last_parameter']=='STATE' and current(want) and history(want) and online())
+        return (r.get('status')=='device_reported_success' and r.get('message_id')==mid and r.get('device_id')==device and x['writes']==count and x['state'] is want and x['readbacks']>prior and x['last_method']=='setValue' and x['last_address']=='00000000000001:3' and x['last_parameter']=='STATE' and current(want) and history(want,sent_at) and online())
     wait('set_power '+('on' if want else 'off')+' durable receipt and output readback',complete)
     assert observed()['writes']==count
 assert receipt(other,ids[0]).get('status')=='not_found'
