@@ -54,12 +54,13 @@ func (h *handler) FormConfig(context.Context) (sdk.FormConfig, error) {
 		"port":             map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
 		"device":           map[string]any{"type": "string", "title": "CCU 设备序列/地址"},
 		"meterchannel":     map[string]any{"type": "integer", "minimum": 0, "maximum": 255},
-		"switchchannel":    map[string]any{"type": "integer", "minimum": 0, "maximum": 255, "title": "可选，只读状态通道"},
+		"switchchannel":    map[string]any{"type": "integer", "minimum": 0, "maximum": 255, "title": "可选，旧版状态通道；控制候选执行通道"},
+		"statechannel":     map[string]any{"type": "integer", "minimum": 0, "maximum": 255, "title": "可选，独立只读反馈通道（HmIP-PSM 为2）；未填则兼容旧 switchchannel"},
 		"user":             map[string]any{"type": "string", "title": "设备用户名（可选）"},
 		"password":         map[string]any{"type": "string", "format": "password", "title": "设备口令（可选）"},
 		"timeout_seconds":  map[string]any{"type": "integer", "default": 10, "minimum": 1, "maximum": 60},
 		"interval_seconds": map[string]any{"type": "integer", "default": 30, "minimum": 1, "maximum": 3600},
-	}, "x-order": []string{"host", "scheme", "profile", "port", "device", "meterchannel", "switchchannel", "user", "password", "timeout_seconds", "interval_seconds"}}}, nil
+	}, "x-order": []string{"host", "scheme", "profile", "port", "device", "meterchannel", "switchchannel", "statechannel", "user", "password", "timeout_seconds", "interval_seconds"}}}, nil
 }
 func (h *handler) FormConfigFor(ctx context.Context, req sdk.FormConfigRequest) (sdk.FormConfig, error) {
 	if req.FormType == "CFG" {

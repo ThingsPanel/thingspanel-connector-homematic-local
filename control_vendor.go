@@ -25,9 +25,9 @@ var invalidControl = errors.New("CCU control response invalid or unconfirmed")
 // Controls require an IP literal with specifically authorized host CIDR,
 // verified TLS and an operator-provided pair of upstream credentials.
 func validateControlEndpoint(c endpointConfig, allow []*net.IPNet) error {
-	if c.scheme != "https" || c.profile != "plug" || c.meter != 6 || c.switchch != 3 ||
+	if c.scheme != "https" || c.profile != "plug" || c.meter != 6 || c.switchch != 3 || c.statech != 2 ||
 		c.user == "" || c.password == "" || !psmSerial.MatchString(c.device) {
-		return errors.New("control requires authorized HmIP-PSM HTTPS 6/3 channels and credentials")
+		return errors.New("control requires authorized HmIP-PSM HTTPS meter/actuator/feedback 6/3/2 channels and credentials")
 	}
 	ip := net.ParseIP(c.host)
 	if !permitted(ip, allow) {

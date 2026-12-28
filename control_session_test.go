@@ -41,6 +41,7 @@ func mockControlSession(t *testing.T) (*psmControlSession, *atomic.Int32, *atomi
 	cfg["scheme"] = "https"
 	cfg["device"] = psmFixture
 	cfg["control_enabled"] = true
+	cfg["statechannel"] = 2
 	c, e := parseConfig(cfg)
 	if e != nil {
 		t.Fatal(e)

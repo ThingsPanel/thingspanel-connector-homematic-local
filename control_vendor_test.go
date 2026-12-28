@@ -23,7 +23,7 @@ func outputVal(s string) string {
 	return "<methodResponse><params><param><value>" + s + "</value></param></params></methodResponse>"
 }
 func TestPSMControlLocalTLS(t *testing.T) {
-	for _, mode := range []string{"success", "off", "wrong_channel", "wrong_model", "wrong_parent", "write_denied", "wrong_type", "bad_range", "bad_ack", "fault", "mismatch", "timeout", "bad_readback", "bad_creds", "wrong_serial", "http", "bad_allow", "untrusted", "revoked_preflight"} {
+	for _, mode := range []string{"success", "off", "wrong_channel", "wrong_state_channel", "missing_state_channel", "wrong_model", "wrong_parent", "write_denied", "wrong_type", "bad_range", "bad_ack", "fault", "mismatch", "timeout", "bad_readback", "bad_creds", "wrong_serial", "http", "bad_allow", "untrusted", "revoked_preflight"} {
 		t.Run(mode, func(t *testing.T) {
 			var writes, reads atomic.Int32
 			var physical atomic.Bool
@@ -157,8 +157,15 @@ func TestPSMControlLocalTLS(t *testing.T) {
 			cfg := credentials(u.Hostname(), p, "plug")
 			cfg["scheme"] = "https"
 			cfg["device"] = psmFixture
+			cfg["statechannel"] = 2
 			if mode == "wrong_channel" {
 				cfg["switchchannel"] = 4
+			}
+			if mode == "wrong_state_channel" {
+				cfg["statechannel"] = 3
+			}
+			if mode == "missing_state_channel" {
+				delete(cfg, "statechannel")
 			}
 			if mode == "wrong_serial" {
 				cfg["device"] = "ALL_SMOKE_DETECTORS"
@@ -202,7 +209,7 @@ func TestPSMControlLocalTLS(t *testing.T) {
 					t.Fatalf("controlled monitor did not read independent output: %v", e)
 				}
 			}
-			if strings.Contains(" wrong_channel wrong_model wrong_parent write_denied wrong_type bad_range wrong_serial http bad_allow untrusted bad_creds revoked_preflight ", " "+mode+" ") && writes.Load() != 0 {
+			if strings.Contains(" wrong_channel wrong_state_channel missing_state_channel wrong_model wrong_parent write_denied wrong_type bad_range wrong_serial http bad_allow untrusted bad_creds revoked_preflight ", " "+mode+" ") && writes.Load() != 0 {
 				t.Fatal("write despite rejected capability")
 			}
 			if strings.Contains(" bad_ack fault mismatch timeout bad_readback ", " "+mode+" ") && writes.Load() != 1 {
