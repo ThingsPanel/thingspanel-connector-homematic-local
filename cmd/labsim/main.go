@@ -1,4 +1,4 @@
-// Synthetic read-only Homematic CCU XML-RPC fixture.
+// Synthetic isolated Homematic CCU XML-RPC fixtures.
 package main
 
 import (
@@ -72,6 +72,7 @@ func serve(profile, path string) http.Handler {
 	})
 }
 func main() {
+	go runControlFixture()
 	path := os.Getenv("P019_LAB_STATE")
 	if path == "" {
 		log.Fatal("state path required")

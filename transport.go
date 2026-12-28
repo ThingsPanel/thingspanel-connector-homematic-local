@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -17,8 +19,9 @@ import (
 
 type endpointConfig struct {
 	host, addr, user, password, scheme, profile, device string
-	meter, switchch                                     int
+	meter, switchch, statech                            int
 	port                                                int
+	control                                             bool
 	timeout, interval                                   time.Duration
 }
 
@@ -51,7 +54,7 @@ func numeric(m map[string]any, k string, def, min, max int) (int, error) {
 	return n, nil
 }
 func parseConfig(v map[string]any) (endpointConfig, error) {
-	c := endpointConfig{host: strings.ToLower(strings.Trim(value(v, "host"), "[]")), scheme: value(v, "scheme"), profile: value(v, "profile"), device: value(v, "device"), user: value(v, "user"), switchch: -1}
+	c := endpointConfig{host: strings.ToLower(strings.Trim(value(v, "host"), "[]")), scheme: value(v, "scheme"), profile: value(v, "profile"), device: value(v, "device"), user: value(v, "user"), switchch: -1, statech: -1}
 	c.password, _ = v["password"].(string)
 	if c.scheme == "" {
 		c.scheme = "http"
@@ -85,6 +88,12 @@ func parseConfig(v map[string]any) (endpointConfig, error) {
 	if e != nil {
 		return c, e
 	}
+	// Optional independent feedback channel; absent retains the exact legacy
+	// non-control read via switchchannel. Never infer a channel from opt-in.
+	c.statech, e = numeric(v, "statechannel", -1, 0, 255)
+	if e != nil {
+		return c, e
+	}
 	t, e := numeric(v, "timeout_seconds", 10, 1, 60)
 	if e != nil {
 		return c, e
@@ -95,6 +104,16 @@ func parseConfig(v map[string]any) (endpointConfig, error) {
 	}
 	c.timeout = time.Duration(t) * time.Second
 	c.interval = time.Duration(i) * time.Second
+	if raw, exists := v["control_enabled"]; exists {
+		b, ok := raw.(bool)
+		if !ok {
+			return c, errors.New("control_enabled must be boolean")
+		}
+		c.control = b
+		if b && (c.profile != "plug" || c.meter != 6 || c.switchch != 3 || c.statech != 2 || c.scheme != "https" || !psmSerial.MatchString(c.device) || c.user == "" || c.password == "" || c.timeout > 10*time.Second) {
+			return c, errors.New("control requires exact HmIP-PSM configuration")
+		}
+	}
 	c.addr = net.JoinHostPort(c.host, strconv.Itoa(c.port))
 	return c, nil
 }
@@ -161,10 +180,13 @@ func dialAllowed(ctx context.Context, network, address string, allow []*net.IPNe
 	return nil, errors.New("upstream connection failed")
 }
 
-func collect(ctx context.Context, c endpointConfig, allow []*net.IPNet) (sample, error) {
+func collect(ctx context.Context, c endpointConfig, allow []*net.IPNet, testRoots ...*x509.CertPool) (sample, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: func(ctx context.Context, n, a string) (net.Conn, error) { return dialAllowed(ctx, n, a, allow) }}
+	if len(testRoots) > 0 {
+		tr.TLSClientConfig = &tls.Config{RootCAs: testRoots[0], MinVersion: tls.VersionTLS12}
+	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: c.timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	u := url.URL{Scheme: c.scheme, Host: c.addr, Path: "/"}
@@ -203,8 +225,12 @@ func collect(ctx context.Context, c endpointConfig, allow []*net.IPNet) (sample,
 	if e != nil {
 		return sample{}, e
 	}
-	if c.switchch >= 0 {
-		sw, e := request(c.switchch)
+	readChannel := c.statech
+	if readChannel < 0 {
+		readChannel = c.switchch
+	}
+	if readChannel >= 0 {
+		sw, e := request(readChannel)
 		if e != nil {
 			return sample{}, e
 		}

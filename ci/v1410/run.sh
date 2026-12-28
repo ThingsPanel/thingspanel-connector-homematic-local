@@ -124,16 +124,68 @@ printf '%s  %s\n' 'baf9c6f92c012e97fe4797d029ffd16b3484ccbbcb097ff580699ccd08473
 chmod 700 "$BASE/private/tp-agent-linux-amd64"
 note 'PASS official unmodified linux/amd64 Agent SHA256 baf9c6f92c012e97fe4797d029ffd16b3484ccbbcb097ff580699ccd08473656 (release plugin-connectors-v1.0.2; architecture-specific binary, no embedded VCS revision)'
 # Build only a local image. No login, push, registry publication, or marketplace calls.
-step build-local-image docker build --platform linux/amd64 -t "$TP819_PROJECT-p019:local" "$REPO"
+# Create a runner-only TLS trust root and IP-SAN leaf. The root private key
+# never enters either container or build context; the leaf key is read-only
+# accessible to the isolated fixture UID. No certificate bypass is permitted.
+mkdir -m700 "$BASE/private/tls" "$BASE/private/tls-image"
+step fixture-ca openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=TP819 synthetic-only CA' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$BASE/private/tls/ca-key.pem" -out "$BASE/private/tls-image/ca.crt"
+step fixture-leaf-request openssl req -new -newkey rsa:2048 -nodes -subj '/CN=172.31.219.240' -keyout "$BASE/private/tls/leaf-key.pem" -out "$BASE/private/tls/leaf.csr"
+printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' 'extendedKeyUsage=serverAuth' 'subjectAltName=IP:172.31.219.240' > "$BASE/private/tls/leaf-ext.cnf"
+step fixture-leaf openssl x509 -req -in "$BASE/private/tls/leaf.csr" -CA "$BASE/private/tls-image/ca.crt" -CAkey "$BASE/private/tls/ca-key.pem" -set_serial 1 -days 1 -extfile "$BASE/private/tls/leaf-ext.cnf" -out "$BASE/private/tls/leaf.pem"
+step fixture-cert-check openssl verify -CAfile "$BASE/private/tls-image/ca.crt" -verify_ip 172.31.219.240 "$BASE/private/tls/leaf.pem"
+chown 0:65534 "$BASE/private/tls/leaf-key.pem"
+chmod 640 "$BASE/private/tls/leaf-key.pem"
+chmod 644 "$BASE/private/tls/leaf.pem" "$BASE/private/tls-image/ca.crt"
+# Exact package candidate mode pulls only a root-approved immutable registry
+# digest and validates actual AMD64 config. Test CA is a derived fixture layer,
+# never the release image. Source-only mode remains available for development.
+if [[ -n "${TP819_CANDIDATE_REF:-}" || -n "${TP819_CANDIDATE_CONFIG:-}" ]]; then
+  [[ "$TP819_CANDIDATE_REF" =~ ^ghcr\.io/thingspanel/thingspanel-connector-homematic-local@sha256:[0-9a-f]{64}$ ]]
+  [[ "$TP819_CANDIDATE_CONFIG" =~ ^sha256:[0-9a-f]{64}$ ]]
+  step pull-exact-control-candidate docker pull --platform linux/amd64 "$TP819_CANDIDATE_REF"
+  STAGE=verify-exact-control-candidate
+  [[ "$(docker image inspect "$TP819_CANDIDATE_REF" --format '{{.Id}}')" == "$TP819_CANDIDATE_CONFIG" ]]
+  [[ "$(docker image inspect "$TP819_CANDIDATE_REF" --format '{{.Os}}/{{.Architecture}}')" == linux/amd64 ]]
+  docker tag "$TP819_CANDIDATE_REF" "$TP819_PROJECT-p019:base"
+  note "PASS immutable packaged control candidate $TP819_CANDIDATE_REF exact config $TP819_CANDIDATE_CONFIG (test-only CA derivative follows)"
+else
+  step build-local-image docker build --platform linux/amd64 -t "$TP819_PROJECT-p019:base" "$REPO"
+fi
+STAGE=base-app-proof
+BASE_CID=$(docker create "$TP819_PROJECT-p019:base")
+[[ "$BASE_CID" =~ ^[0-9a-f]{64}$ ]]
+docker cp "$BASE_CID:/app" "$BASE/private/base-app.bin"
+docker rm "$BASE_CID" >/dev/null
+
+# Only the public fixture CA is added as a disposable test layer. The production
+# Dockerfile and candidate control logic retain normal system trust.
+cat > "$BASE/private/tls-image/Dockerfile" <<DOCKER
+FROM $TP819_PROJECT-p019:base
+USER root
+COPY ca.crt /usr/local/share/ca-certificates/tp819-fixture.crt
+RUN update-ca-certificates
+USER 65534:65534
+DOCKER
+step build-test-ca-layer docker build --platform linux/amd64 -t "$TP819_PROJECT-p019:local" "$BASE/private/tls-image"
+# Verify test CA addition does not rebuild or replace the vendor app.
+STAGE=verify-test-ca-app-identity
+CA_CID=$(docker create "$TP819_PROJECT-p019:local")
+[[ "$CA_CID" =~ ^[0-9a-f]{64}$ ]]
+docker cp "$CA_CID:/app" "$BASE/private/ca-app.bin"
+docker rm "$CA_CID" >/dev/null
+cmp "$BASE/private/base-app.bin" "$BASE/private/ca-app.bin"
+APP_SHA=$(sha256sum "$BASE/private/base-app.bin" | awk '{print $1}')
+[[ "$APP_SHA" =~ ^[0-9a-f]{64}$ ]]
+note "PASS fixture CA derived image retains exact base app SHA256 $APP_SHA; not release image"
 STAGE=image-policy
 IMAGE=$(docker image inspect "$TP819_PROJECT-p019:local" --format '{{.Id}}')
 [[ "$IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]
 python3 - "$IMAGE" <<'PY' > "$BASE/private/image-policy.log" 2>&1
 import json,subprocess,sys
 x=json.loads(subprocess.check_output(['docker','image','inspect',sys.argv[1]]))[0]; assert x['Os']=='linux' and x['Architecture']=='amd64'
-c=x['Config']; assert not c.get('Labels') and not c.get('Volumes') and not c.get('OnBuild')
+c=x['Config']; assert not c.get('Labels') and not c.get('Volumes') and not c.get('OnBuild') and c['User']=='65534:65534'
 PY
-note "PASS local image $IMAGE linux/amd64; no labels/volumes/onbuild"
+note "PASS disposable local test-CA-layer image $IMAGE linux/amd64; UID 65534; no labels/volumes/onbuild; not release image"
 # Signed operator catalog with a unique key for this disposable runner only.
 step lab-signing-key openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$BASE/private/trust/lab-only-key.pem"
 step lab-public-root openssl pkey -in "$BASE/private/trust/lab-only-key.pem" -pubout -out "$BASE/private/trust/lab-only-root.pem"
@@ -149,7 +201,9 @@ chmod 755 "$BASE/private/simulator"
 mkdir -m755 "$BASE/private/fixture-state"
 printf '%s\n' '{"phase":"baseline"}' > "$BASE/private/fixture-state/state.json"
 chmod 644 "$BASE/private/fixture-state/state.json"
-step start-simulator docker run -d --name "$TP819_PROJECT-simulator" --network "${TP819_PROJECT}_thingspanel_network" --ip 172.31.219.240 --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,source=$BASE/private/simulator,target=/app,readonly" --mount "type=bind,source=$BASE/private/fixture-state,target=/fixture,readonly" --env P019_LAB_STATE=/fixture/state.json --entrypoint /app alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+mkdir -m750 "$BASE/private/control-state"
+chown 65534:65534 "$BASE/private/control-state"
+step start-simulator docker run -d --name "$TP819_PROJECT-simulator" --network "${TP819_PROJECT}_thingspanel_network" --ip 172.31.219.240 --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges --mount "type=bind,source=$BASE/private/simulator,target=/app,readonly" --mount "type=bind,source=$BASE/private/fixture-state,target=/fixture,readonly" --mount "type=bind,source=$BASE/private/tls/leaf.pem,target=/fixture-leaf.pem,readonly" --mount "type=bind,source=$BASE/private/tls/leaf-key.pem,target=/fixture-key.pem,readonly" --mount "type=bind,source=$BASE/private/control-state,target=/control-state" --env P019_LAB_STATE=/fixture/state.json --env P019_CONTROL_STATE=/control-state/result.json --env P019_CONTROL_CERT=/fixture-leaf.pem --env P019_CONTROL_KEY=/fixture-key.pem --entrypoint /app alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 step start-official-agent python3 tools/agent_host.py up --stack-dir "$PWD" --agent-dir "$PWD/.tp-agent" --agent-bin "$BASE/private/tp-agent-linux-amd64" --catalog "$BASE/private/catalog/plugin-catalog.json" --trust-root "$BASE/private/trust/lab-only-root.pem" --agent-image 'registry.cn-hangzhou.aliyuncs.com/thingspanel/thingspanel-go@sha256:eb1409e8804845420f634a74c314ffc6debd580e52c19d4e6ce8cb8d8e7b0281' --network "${TP819_PROJECT}_thingspanel_network" --defer-scope-watcher
 STAGE=actual-install
 # Capture only fixed, non-secret install fields even on a failing activation.
@@ -161,8 +215,28 @@ python3 "$CI/install_evidence.py" "$BASE/private/install.log" >> "$E"
 python3 "$CI/activation_evidence.py" >> "$E"
 if ((install_rc)); then exit "$install_rc"; fi
 note 'PASS official API install state enabled; not merely a health probe'
+# Previous isolated observer saw no traffic although monitoring passed; it is
+# not a reliable gate. Real authenticated managed SDK binding and fresh
+# post-scope monitoring precede an authorized synthetic-only native command.
+step offline-managed-sdk-filter-regressions env PYTHONPATH="$CI" python3 -m unittest -v test_control_sdk_readiness
 step actual-tenant-discovery-bind python3 "$CI/p019_bind.py"
 step refresh-broker-scope python3 tools/scope_sync.py once --stack-dir "$PWD"
+python3 - "$BASE/private/post-scope-time.json" <<'PYTIME'
+import json,sys,time
+with open(sys.argv[1],'w') as out:json.dump({'time':time.time()},out)
+PYTIME
+STAGE=actual-control
+set +e
+python3 "$CI/control_acceptance.py" > "$BASE/private/control.log" 2>&1
+control_rc=$?
+set -e
+grep -E '^PASS CONTROL (bound device discovery|initial physical monitor current and online|exact authenticated managed SDK binding|two fresh post-scope monitor samples|cross-tenant submission denied|set_power on durable receipt and output readback|set_power off durable receipt and output readback|cross-tenant receipt hidden|unknown field or non-boolean command denied|revoked device command denied|unbound device discovery)$' "$BASE/private/control.log" >> "$E" || true
+python3 "$CI/control_evidence.py" >> "$E" || true
+grep -E '^DIAG CONTROL sdk-read (parsed|runtime-env-unavailable|runtime-identity-unavailable|http-read-unavailable|response-size-invalid|parser-rejected|exec-unavailable|exec-timeout|malformed-filter-output|container-unavailable)$|^DIAG CONTROL sdk CONTROL sdk_list=(true|false) one_binding=(true|false) device_identity=(true|false) active=(true|false) credential_present=(true|false) origin_match=(true|false) protocol_identity=(true|false) optin_expected=(true|false)$|^DIAG CONTROL broker grant unobserved; authorized synthetic native receipt is decisive$' "$BASE/private/control.log" >> "$E" || true
+grep -E '^FAIL_GATE CONTROL (exact authenticated managed SDK binding|two fresh post-scope monitor samples|managed binding unavailable before command)$' "$BASE/private/control.log" >> "$E" || true
+grep -E '^DIAG CONTROL receipt (device_reported_failure|device_failed|expired|failed|fenced|publish_failed) reason=(device_ack_timeout|dispatch_auth_rejected|expired_before_dispatch|route_changed|config_changed|ancestry_changed|broker_publication_unknown|other)$' "$BASE/private/control.log" >> "$E" || true
+if ((control_rc)); then exit "$control_rc"; fi
+note 'PASS actual-control: stock platform durable command receipt plus separate synthetic output readback (not physical hardware)'
 STAGE=actual-readback-unbind
 set +e
 python3 "$CI/readback.py" > "$BASE/private/readback.log" 2>&1
@@ -173,4 +247,4 @@ grep -E '^PASS (GRID|PLUG) (bound device discovery|exact (recovery )?current val
 if ((readback_rc)); then exit "$readback_rc"; fi
 note 'PASS actual-readback-unbind'
 note 'PASS both CCU meter profiles: real tenant discovery and device binding, current & history data, online status, unbind verified'
-note 'PASS PLATFORM ACCEPTANCE (synthetic-device test); physical hardware and formal release NOT tested'
+note 'PASS PLATFORM ACCEPTANCE (synthetic monitoring and control; test CA layer); physical hardware and formal release NOT tested'

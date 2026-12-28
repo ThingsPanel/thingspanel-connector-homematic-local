@@ -47,23 +47,24 @@ func clone(m map[string]any) map[string]any {
 }
 
 func (h *handler) FormConfig(context.Context) (sdk.FormConfig, error) {
-	return sdk.FormConfig{Schema: map[string]any{"type": "object", "title": "Homematic CCU XML-RPC 只读", "required": []string{"host", "device", "meterchannel", "profile"}, "properties": map[string]any{
+	return sdk.FormConfig{Schema: map[string]any{"type": "object", "title": "Homematic CCU XML-RPC（控制候选）", "required": []string{"host", "device", "meterchannel", "profile"}, "properties": map[string]any{
 		"host":             map[string]any{"type": "string", "title": "CCU 主机名/IP"},
 		"scheme":           map[string]any{"type": "string", "enum": []string{"http", "https"}, "default": "http"},
 		"profile":          map[string]any{"type": "string", "enum": []string{"grid", "plug"}, "default": "plug"},
 		"port":             map[string]any{"type": "integer", "minimum": 1, "maximum": 65535},
 		"device":           map[string]any{"type": "string", "title": "CCU 设备序列/地址"},
 		"meterchannel":     map[string]any{"type": "integer", "minimum": 0, "maximum": 255},
-		"switchchannel":    map[string]any{"type": "integer", "minimum": 0, "maximum": 255, "title": "可选，只读状态通道"},
+		"switchchannel":    map[string]any{"type": "integer", "minimum": 0, "maximum": 255, "title": "可选，旧版状态通道；控制候选执行通道"},
+		"statechannel":     map[string]any{"type": "integer", "minimum": 0, "maximum": 255, "title": "可选，独立只读反馈通道（HmIP-PSM 为2）；未填则兼容旧 switchchannel"},
 		"user":             map[string]any{"type": "string", "title": "设备用户名（可选）"},
 		"password":         map[string]any{"type": "string", "format": "password", "title": "设备口令（可选）"},
 		"timeout_seconds":  map[string]any{"type": "integer", "default": 10, "minimum": 1, "maximum": 60},
 		"interval_seconds": map[string]any{"type": "integer", "default": 30, "minimum": 1, "maximum": 3600},
-	}, "x-order": []string{"host", "scheme", "profile", "port", "device", "meterchannel", "switchchannel", "user", "password", "timeout_seconds", "interval_seconds"}}}, nil
+	}, "x-order": []string{"host", "scheme", "profile", "port", "device", "meterchannel", "switchchannel", "statechannel", "user", "password", "timeout_seconds", "interval_seconds"}}}, nil
 }
 func (h *handler) FormConfigFor(ctx context.Context, req sdk.FormConfigRequest) (sdk.FormConfig, error) {
 	if req.FormType == "CFG" {
-		return sdk.FormConfig{Schema: map[string]any{"type": "object", "required": []string{"remote_id"}, "properties": map[string]any{"remote_id": map[string]any{"type": "string", "title": "发现的设备标识"}}}}, nil
+		return sdk.FormConfig{Schema: map[string]any{"type": "object", "required": []string{"remote_id"}, "properties": map[string]any{"remote_id": map[string]any{"type": "string", "title": "发现的设备标识"}, "device_number": map[string]any{"type": "string", "title": "发现的设备编号"}, "control_enabled": map[string]any{"type": "boolean", "default": false, "title": "显式允许本设备 HmIP-PSM 计量插座开关（候选，默认关闭）"}}}}, nil
 	}
 	return h.FormConfig(ctx)
 }
@@ -78,7 +79,7 @@ func (h *handler) ListDevices(ctx context.Context, req sdk.DeviceListRequest) (s
 	if json.Unmarshal([]byte(req.Voucher), &cfg) != nil {
 		return sdk.DeviceListResponse{}, errors.New("invalid voucher")
 	}
-	c, e := parseConfig(cfg)
+	c, e := parseConfig(callbackMonitorConfig(cfg))
 	if e != nil {
 		return sdk.DeviceListResponse{}, e
 	}
@@ -115,6 +116,11 @@ func (h *handler) replaceLocked(id, token string, cfg map[string]any) error {
 	if e != nil {
 		return e
 	}
+	if c.control {
+		if e := validateControlEndpoint(c, h.allow); e != nil {
+			return e
+		}
+	}
 	remote := value(cfg, "remote_id")
 	if remote != endpointID(c) {
 		return errors.New("bind the configured discovered endpoint")
@@ -143,11 +149,21 @@ func (h *handler) replaceLocked(id, token string, cfg map[string]any) error {
 	h.mu.Lock()
 	h.bound[id] = b
 	h.mu.Unlock()
-	go h.worker(ctx, id, token, remote, c, b.done)
+	go h.worker(ctx, id, token, remote, c, b.cfg, b.done)
 	return nil
 }
+
+// SDK callback transport is not authenticated for writes. It may enroll a
+// monitoring binding, but only authenticated reconciliation can grant control.
+func callbackMonitorConfig(cfg map[string]any) map[string]any {
+	out := clone(cfg)
+	for _, k := range []string{"control_enabled", "_platform_enabled", "_platform_active", "_platform_device_number", "_platform_tenant_id"} {
+		delete(out, k)
+	}
+	return out
+}
 func (h *handler) OnDeviceAdd(_ context.Context, req sdk.DeviceAddRequest) error {
-	return h.replace(req.DeviceID, req.AccessToken, req.DeviceConfig)
+	return h.replace(req.DeviceID, req.AccessToken, callbackMonitorConfig(req.DeviceConfig))
 }
 func (h *handler) OnConfigUpdate(_ context.Context, req sdk.ConfigUpdateRequest) error {
 	h.ops.Lock()
@@ -158,7 +174,7 @@ func (h *handler) OnConfigUpdate(_ context.Context, req sdk.ConfigUpdateRequest)
 	if b == nil {
 		return errors.New("binding not found")
 	}
-	return h.replaceLocked(req.DeviceID, b.token, req.DeviceConfig)
+	return h.replaceLocked(req.DeviceID, b.token, callbackMonitorConfig(req.DeviceConfig))
 }
 func (h *handler) OnDeviceDelete(_ context.Context, req sdk.DeviceDeleteRequest) error {
 	h.ops.Lock()
@@ -208,9 +224,11 @@ func (h *handler) clearBindings() {
 		<-b.done
 	}
 }
-func (h *handler) worker(ctx context.Context, id, token, remote string, c endpointConfig, done chan struct{}) {
+func (h *handler) worker(ctx context.Context, id, token, remote string, c endpointConfig, cfg map[string]any, done chan struct{}) {
 	defer close(done)
 	var client mqtt.Client
+	control := newPSMControlSession(ctx, h, id, token, c, cfg)
+	defer control.Close()
 	defer func() {
 		if client != nil {
 			client.Disconnect(100)
@@ -227,10 +245,10 @@ func (h *handler) worker(ctx context.Context, id, token, remote string, c endpoi
 		}
 		if e != nil || s.remoteID != remote {
 			failures++
-			_ = h.publish(ctx, id, token, nil, &client)
+			_ = h.publish(ctx, id, token, nil, &client, control)
 		} else {
 			failures = 0
-			_ = h.publish(ctx, id, token, &s, &client)
+			_ = h.publish(ctx, id, token, &s, &client, control)
 		}
 		wait := c.interval
 		if failures > 0 {
@@ -252,7 +270,7 @@ func (h *handler) worker(ctx context.Context, id, token, remote string, c endpoi
 		}
 	}
 }
-func (h *handler) publish(ctx context.Context, id, token string, s *sample, client *mqtt.Client) error {
+func (h *handler) publish(ctx context.Context, id, token string, s *sample, client *mqtt.Client, control *psmControlSession) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -264,10 +282,12 @@ func (h *handler) publish(ctx context.Context, id, token string, s *sample, clie
 	}
 	if *client == nil || !(*client).IsConnected() {
 		if *client != nil {
+			control.invalidate(*client)
 			(*client).Disconnect(50)
+			*client = nil
 		}
 		sum := sha256.Sum256([]byte(h.info.InstanceID + "\x00" + id))
-		opts := mqtt.NewClientOptions().AddBroker(h.info.MQTTBroker).SetClientID("hm-" + hex.EncodeToString(sum[:16])).SetUsername(token).SetConnectTimeout(5 * time.Second).SetAutoReconnect(false)
+		opts := mqtt.NewClientOptions().AddBroker(h.info.MQTTBroker).SetClientID("hm-" + hex.EncodeToString(sum[:16])).SetUsername(token).SetConnectTimeout(5 * time.Second).SetAutoReconnect(false).SetCleanSession(true).SetOrderMatters(false)
 		next := mqtt.NewClient(opts)
 		t := next.Connect()
 		if !t.WaitTimeout(6*time.Second) || t.Error() != nil {
@@ -276,12 +296,20 @@ func (h *handler) publish(ctx context.Context, id, token string, s *sample, clie
 		}
 		*client = next
 	}
+	// Scope publication is asynchronous; retry the exact denied MQTT filter
+	// at the next bounded polling cycle without disrupting monitoring.
+	control.Subscribe(*client)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	send := func(topic string, payload any) error {
 		t := (*client).Publish(topic, 1, false, payload)
 		if !t.WaitTimeout(5*time.Second) || t.Error() != nil {
+			// A failed publish is not evidence that the connection or grant is current.
+			// Drop this connection; next bounded telemetry cycle obtains a new grant.
+			control.invalidate(*client)
+			(*client).Disconnect(50)
+			*client = nil
 			return errors.New("MQTT publish failed")
 		}
 		return nil
