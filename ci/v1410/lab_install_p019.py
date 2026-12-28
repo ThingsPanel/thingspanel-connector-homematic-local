@@ -12,7 +12,7 @@ if previous:
     if row.get('state')=='failed':
         raise RuntimeError('Fresh-run installation unexpectedly already failed')
 else:
-    row=api('POST','/api/v1/plugin/installs',admin,{'plugin_id':'homematic-local','config':{}},headers={'Idempotency-Key':'tp819-lab-p019-install-20261227'})
+    row=api('POST','/api/v1/plugin/installs',admin,{'plugin_id':'homematic-local','config':{'HOMEMATIC_ALLOWED_CIDRS':'172.31.219.240/32'}},headers={'Idempotency-Key':'tp819-lab-p019-install-20261227'})
     print('P019 install accepted')
 assert row.get('id')
 for i in range(60):

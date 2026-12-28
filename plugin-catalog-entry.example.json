@@ -1,8 +1,8 @@
 {
   "id": "homematic-local",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "kind": "service",
-  "description": "Homematic CCU read-only power and energy",
+  "description": "Homematic CCU monitoring and optional HmIP-PSM switch control candidate (not published)",
   "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "image_platform": "linux/arm64",
   "entrypoint": "/app",
@@ -11,8 +11,7 @@
     "CONNECTOR_SERVICE_IDENTIFIER=homematic-local",
     "CONNECTOR_INSTANCE_ID=homematic-local-1",
     "THINGSPANEL_BACKEND_URL=http://backend:9999",
-    "TP_MQTT_BROKER=tcp://mosquitto:1883",
-    "HOMEMATIC_ALLOWED_CIDRS=192.0.2.10/32"
+    "TP_MQTT_BROKER=tcp://mosquitto:1883"
   ],
   "health": {
     "port": 9001,
@@ -25,7 +24,7 @@
     "service_plugin": {
       "name": "homematic-local",
       "service_type": 2,
-      "description": "Homematic CCU read-only power and energy",
+      "description": "Homematic CCU monitoring and optional HmIP-PSM switch control candidate (not published)",
       "config": {
         "sub_topic_prefix": "plugin/homematic-local/",
         "http_address": "{alias}:{http_port}"
@@ -35,5 +34,13 @@
   },
   "identity": {
     "token_env": "TP_PLUGIN_RUNTIME_TOKEN"
+  },
+  "env_user": {
+    "HOMEMATIC_ALLOWED_CIDRS": {
+      "required": true,
+      "secret": false,
+      "description": "Operator-approved exact device/API destination CIDRs, comma separated; /0 forbidden. No shared management or cloud metadata networks. Required explicit value.",
+      "pattern": "[0-9A-Fa-f:.]+/(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])(?: *, *[0-9A-Fa-f:.]+/(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))*"
+    }
   }
 }

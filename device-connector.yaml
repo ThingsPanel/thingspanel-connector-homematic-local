@@ -2,11 +2,11 @@ apiVersion: device-connector/v1alpha1
 kind: DeviceConnectorManifest
 metadata:
   name: homematic-local
-  displayName: "Homematic CCU 电表（只读）"
+  displayName: "Homematic CCU 监测与可选插座控制（候选）"
   connectorKey: homematic-local
-  version: "1.0.0"
+  version: "1.0.2"
 spec:
-  image: registry.example.com/thingspanel/thingspanel-connector-homematic-local:1.0.0
+  image: registry.example.com/thingspanel/thingspanel-connector-homematic-local:1.0.2
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/homematic-local/"
@@ -17,7 +17,7 @@ spec:
   envVars:
     LOG_LEVEL: "info"
     SERVICE_SYNC_INTERVAL: "60s"
-    HOMEMATIC_ALLOWED_CIDRS: "192.0.2.10/32"
+    HOMEMATIC_ALLOWED_CIDRS: ""
   resources:
     cpuRequest: "100m"
     memoryRequest: "64Mi"

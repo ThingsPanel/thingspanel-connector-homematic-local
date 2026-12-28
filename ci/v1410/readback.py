@@ -4,7 +4,8 @@ from lab_api import *
 from math import isclose
 admin, tenant=init()
 state=read_private('p019-bound-ids.json')
-assert set(state)=={'GRID','PLUG'}
+assert set(state)=={'GRID','PLUG','CONTROL'}
+state.pop('CONTROL')
 
 def equal_number(v,w):
     return (v is w) if isinstance(w,bool) else not isinstance(v,bool) and isinstance(v,(float,int)) and isclose(v,w,rel_tol=0,abs_tol=1e-8)
