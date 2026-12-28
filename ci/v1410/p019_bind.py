@@ -7,7 +7,7 @@ assert installation['state']=='enabled'
 plugin=api('GET','/api/v1/service/plugin/info',tenant,query={'service_identifier':'homematic-local'})
 pid=plugin['id']
 form=api('GET','/api/v1/service/access/voucher/form',tenant,query={'service_plugin_id':pid})
-assert 'meterchannel' in json.dumps(form) and 'control_enabled' not in json.dumps(form)
+assert 'meterchannel' in json.dumps(form) and 'statechannel' in json.dumps(form) and 'control_enabled' not in json.dumps(form)
 state={}
 for task,profile,port,meter,expected,recovery in [
     ('GRID','grid',2001,1,{'power_w':-125,'energy_kwh':123.5},{'power_w':0,'energy_kwh':124.25}),
@@ -18,7 +18,7 @@ for task,profile,port,meter,expected,recovery in [
     name='TP819-LAB-P019-'+task
     cfg={'host':'172.31.219.240','port':port,'profile':profile,'device':serial,'meterchannel':meter,'user':'fixture-user','password':'fixture-password','interval_seconds':5,'timeout_seconds':4}
     if profile=='plug': cfg['switchchannel']=3
-    if task=='CONTROL': cfg.update({'scheme':'https','timeout_seconds':10})
+    if task=='CONTROL': cfg.update({'scheme':'https','statechannel':2,'timeout_seconds':10})
     voucher=json.dumps(cfg)
     aid=api('POST','/api/v1/service/access',tenant,{'name':name,'service_plugin_id':pid,'voucher':voucher})['id']
     records=api('GET','/api/v1/service/access/device/list',tenant,query={'voucher':voucher,'page':1,'page_size':10})['list']

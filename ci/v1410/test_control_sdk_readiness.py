@@ -7,7 +7,7 @@ CFG='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'; ACCESS='cccccccc-cccc-cccc-cccc-cccc
 def row(flag=True):
     return {'id':ID,'device_number':NUMBER,'tenant_id':TENANT,'device_config_id':CFG,'service_access_id':ACCESS,'is_enabled':'enabled','activate_flag':'active','voucher':json.dumps({'username':'secret-synthetic-voucher'}),'protocol_config':json.dumps({'remote_id':REMOTE,'device_number':REMOTE,'control_enabled':flag})}
 def voucher():
-    return {'host':'172.31.219.240','port':42010,'scheme':'https','profile':'plug','device':'00000000000001','meterchannel':6,'switchchannel':3,'user':'fixture-user','password':'secret-fixture-password'}
+    return {'host':'172.31.219.240','port':42010,'scheme':'https','profile':'plug','device':'00000000000001','meterchannel':6,'switchchannel':3,'statechannel':2,'user':'fixture-user','password':'secret-fixture-password'}
 def access(devs,v=None):
     return {'voucher':json.dumps(v if v is not None else voucher()),'devices':devs}
 def inspect(devs,v=None):
@@ -35,7 +35,7 @@ class TestReadiness(unittest.TestCase):
     def test_wrong_credential_origin_and_global_optin(self):
         d=row();d['voucher']=json.dumps({'username':'','password':'x'});self.assertEqual(inspect([d])['credential_present'],'false')
         d=row();d['voucher']=json.dumps({'username':'token','password':'x'});self.assertEqual(inspect([d])['credential_present'],'false')
-        for k,val in [('host','other'),('port',8443),('scheme','http'),('device','other'),('meterchannel',5),('switchchannel',4),('password',''),('control_enabled',True)]:
+        for k,val in [('host','other'),('port',8443),('scheme','http'),('device','other'),('meterchannel',5),('switchchannel',4),('statechannel',3),('password',''),('control_enabled',True)]:
             v=voucher();v[k]=val;self.assertEqual(inspect([row()],v)['origin_match'],'false')
     def test_unavailable_not_entitlement(self):
         status,line=classify_result(12,b'secret synthetic data');self.assertEqual(status,'http-read-unavailable');self.assertIsNone(line)
