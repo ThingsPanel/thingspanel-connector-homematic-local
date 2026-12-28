@@ -104,9 +104,9 @@ def fresh_initial(since):
 post_scope=json.loads((ROOT.parent/'private'/'post-scope-time.json').read_text())['time']
 assert isinstance(post_scope,(int,float)) and 0<time.time()-post_scope<180
 wait('exact authenticated managed SDK binding',managed,60)
-# Existing P019 isolated run uses 5s reconciliation and 5s device poll; wait
+# Existing P019 isolated run uses 10s reconciliation and 5s device poll; wait
 # at least two intervals, then two observed newer current snapshots.
-time.sleep(12)
+time.sleep(25)
 fresh_wall=max(post_scope,time.time())
 first=wait('fresh post-scope monitor sample',lambda:fresh_initial(fresh_wall),30)
 wait('two fresh post-scope monitor samples',lambda:fresh_initial(first),30)

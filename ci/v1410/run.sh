@@ -136,7 +136,27 @@ step fixture-cert-check openssl verify -CAfile "$BASE/private/tls-image/ca.crt" 
 chown 0:65534 "$BASE/private/tls/leaf-key.pem"
 chmod 640 "$BASE/private/tls/leaf-key.pem"
 chmod 644 "$BASE/private/tls/leaf.pem" "$BASE/private/tls-image/ca.crt"
-step build-local-image docker build --platform linux/amd64 -t "$TP819_PROJECT-p019:base" "$REPO"
+# Exact package candidate mode pulls only a root-approved immutable registry
+# digest and validates actual AMD64 config. Test CA is a derived fixture layer,
+# never the release image. Source-only mode remains available for development.
+if [[ -n "${TP819_CANDIDATE_REF:-}" || -n "${TP819_CANDIDATE_CONFIG:-}" ]]; then
+  [[ "$TP819_CANDIDATE_REF" =~ ^ghcr\.io/thingspanel/thingspanel-connector-homematic-local@sha256:[0-9a-f]{64}$ ]]
+  [[ "$TP819_CANDIDATE_CONFIG" =~ ^sha256:[0-9a-f]{64}$ ]]
+  step pull-exact-control-candidate docker pull --platform linux/amd64 "$TP819_CANDIDATE_REF"
+  STAGE=verify-exact-control-candidate
+  [[ "$(docker image inspect "$TP819_CANDIDATE_REF" --format '{{.Id}}')" == "$TP819_CANDIDATE_CONFIG" ]]
+  [[ "$(docker image inspect "$TP819_CANDIDATE_REF" --format '{{.Os}}/{{.Architecture}}')" == linux/amd64 ]]
+  docker tag "$TP819_CANDIDATE_REF" "$TP819_PROJECT-p019:base"
+  note "PASS immutable packaged control candidate $TP819_CANDIDATE_REF exact config $TP819_CANDIDATE_CONFIG (test-only CA derivative follows)"
+else
+  step build-local-image docker build --platform linux/amd64 -t "$TP819_PROJECT-p019:base" "$REPO"
+fi
+STAGE=base-app-proof
+BASE_CID=$(docker create "$TP819_PROJECT-p019:base")
+[[ "$BASE_CID" =~ ^[0-9a-f]{64}$ ]]
+docker cp "$BASE_CID:/app" "$BASE/private/base-app.bin"
+docker rm "$BASE_CID" >/dev/null
+
 # Only the public fixture CA is added as a disposable test layer. The production
 # Dockerfile and candidate control logic retain normal system trust.
 cat > "$BASE/private/tls-image/Dockerfile" <<DOCKER
@@ -147,6 +167,16 @@ RUN update-ca-certificates
 USER 65534:65534
 DOCKER
 step build-test-ca-layer docker build --platform linux/amd64 -t "$TP819_PROJECT-p019:local" "$BASE/private/tls-image"
+# Verify test CA addition does not rebuild or replace the vendor app.
+STAGE=verify-test-ca-app-identity
+CA_CID=$(docker create "$TP819_PROJECT-p019:local")
+[[ "$CA_CID" =~ ^[0-9a-f]{64}$ ]]
+docker cp "$CA_CID:/app" "$BASE/private/ca-app.bin"
+docker rm "$CA_CID" >/dev/null
+cmp "$BASE/private/base-app.bin" "$BASE/private/ca-app.bin"
+APP_SHA=$(sha256sum "$BASE/private/base-app.bin" | awk '{print $1}')
+[[ "$APP_SHA" =~ ^[0-9a-f]{64}$ ]]
+note "PASS fixture CA derived image retains exact base app SHA256 $APP_SHA; not release image"
 STAGE=image-policy
 IMAGE=$(docker image inspect "$TP819_PROJECT-p019:local" --format '{{.Id}}')
 [[ "$IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]
