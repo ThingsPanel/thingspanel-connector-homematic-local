@@ -1,49 +1,44 @@
 #!/usr/bin/env python3
-"""Emit only fixed control milestones and numeric synthetic counters, never logs."""
-import json, os, pathlib, re, subprocess
+"""Fixed passive grant/fixture counters only; no container logs or raw packets."""
+import json, os, pathlib, subprocess
+from ready_gate import scope_restart_valid,state_valid
 root=pathlib.Path(os.environ['TP819_LAB_DIR']).resolve()
-agent='tp-agent-'+os.environ['TP819_PROJECT']
-allowed={
- 'entitlement ready':'entitlement_ready',
- 'entitlement rejected opt_in':'entitlement_opt_in',
- 'entitlement rejected disabled':'entitlement_disabled',
- 'entitlement rejected inactive':'entitlement_inactive',
- 'entitlement rejected number':'entitlement_number',
- 'entitlement rejected managed_identity':'entitlement_identity',
- 'entitlement rejected voucher':'entitlement_voucher',
- 'entitlement rejected upstream':'entitlement_upstream',
- 'scoped subscription unavailable':'sub_unavailable',
- 'scoped subscription denied':'sub_denied',
- 'scoped subscription granted':'sub_granted',
- 'scoped message received':'message_received',
- 'managed authorization rejected':'auth_rejected',
- 'vendor operation unconfirmed':'vendor_unconfirmed',
- 'vendor output independently confirmed':'output_confirmed',
- 'command invalid':'command_invalid',
- 'receipt success published':'receipt_success',
- 'receipt failure published':'receipt_failure',
- 'receipt publish unavailable':'receipt_unavailable',
-}
-def milestones():
-    raw=subprocess.check_output(['docker','exec',agent,'cat','/run/agent/state/state.json.activation'],stderr=subprocess.DEVNULL,text=True,timeout=20)
-    row=json.loads(raw).get('instances',{}).get('homematic-local',{})
-    cid=row.get('container_id','')
-    if not re.fullmatch(r'[0-9a-f]{64}',cid):raise RuntimeError('unverified lab container')
-    observed=subprocess.check_output(['docker','inspect','--format','{{.Id}}',cid],stderr=subprocess.DEVNULL,text=True,timeout=15).strip()
-    if observed!=cid:raise RuntimeError('lab container mismatch')
-    p=subprocess.run(['docker','logs',cid],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=20)
-    if p.returncode!=0:raise RuntimeError('lab container logs unavailable')
-    return {item:sum(('P019 control '+phrase) in line for line in p.stdout.splitlines()) for phrase,item in allowed.items()}
+private=root.parent/'private'
+here=pathlib.Path(__file__).resolve().parent
+
+def grant_status():
+    try:
+        pid=int((private/'passive-capture.pid').read_text())
+        if pid<=1:return None
+        os.kill(pid,0)
+        before=json.loads((private/'passive-route-before.json').read_text())
+        after=json.loads((private/'passive-route-after.json').read_text())
+        if not scope_restart_valid(before,after):return None
+        # Exact helper, exact approved plugin veth/index/IP and original broker
+        # IP (required unchanged), tied to our private output and live PID.
+        argv=pathlib.Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0')
+        expected=[str(here/'mqtt_suback_observer.py'),before['plugin']['veth'],str(before['plugin']['ifindex']),before['plugin']['ip'],before['broker_owner']['ip'],str(private/'mqtt-grants.json')]
+        if len(argv)!=8 or [os.fsdecode(x) for x in argv[1:7]]!=expected:return None
+        current=json.loads(subprocess.check_output(['python3',str(here/'resolve_capture_route.py')],stderr=subprocess.DEVNULL,text=True,timeout=30))
+        if current!=after:return None
+        data=json.loads((private/'mqtt-grants.json').read_text())
+        if not state_valid(data):return None
+        return data,after
+    except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError):
+        return None
 
 def safe_report():
     try:
-        f=json.loads((root.parent/'private'/'control-state'/'result.json').read_text())
+        f=json.loads((private/'control-state'/'result.json').read_text())
         if type(f.get('state')) is bool and type(f.get('writes')) is int and type(f.get('readbacks')) is int:
             print('DIAG CONTROL synthetic output', f['state'], 'writes', f['writes'], 'independent_readbacks',f['readbacks'])
     except (OSError,ValueError,KeyError,TypeError):
         print('DIAG CONTROL synthetic counters unavailable')
-    try:
-        print('DIAG CONTROL fixed counters',json.dumps(milestones(),sort_keys=True,separators=(',',':')))
-    except (subprocess.SubprocessError,ValueError,OSError,TypeError,RuntimeError):
-        print('DIAG CONTROL connector milestones unavailable')
+    grants=grant_status()
+    if grants is None:
+        print('DIAG CONTROL passive observer or route/epoch unavailable')
+    else:
+        data,_=grants
+        print('DIAG CONTROL passive observer active grants',len(data['grant_sha256']),'counts',json.dumps(data['stats'],sort_keys=True,separators=(',',':')))
+
 if __name__=='__main__':safe_report()

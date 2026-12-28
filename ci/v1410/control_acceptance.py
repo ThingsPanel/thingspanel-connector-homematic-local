@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Actual stock ThingsPanel command route to a synthetic TLS HmIP-PSM only."""
 from lab_api import *
-from control_evidence import milestones
+from control_evidence import grant_status
+from ready_gate import ready as fresh_grant_ready
 import re
 import subprocess
 from math import isclose
@@ -21,6 +22,7 @@ def wait(label, check, seconds=180):
         except (RuntimeError, TimeoutError, urllib.error.URLError, FileNotFoundError):
             pass
         time.sleep(2)
+    print('FAIL_GATE CONTROL '+label,flush=True)
     raise RuntimeError('Timed out CONTROL '+label)
 
 def observed():
@@ -82,13 +84,8 @@ assert detail.get('is_enabled')=='enabled' and detail.get('activate_flag')=='act
 assert re.fullmatch(r'svc-[0-9a-f]{32}',detail.get('device_number',''))
 assert json.loads(detail['protocol_config'])['remote_id']==info['device_number']
 def ready():
-    try:
-        counts=milestones()
-    except (subprocess.SubprocessError,RuntimeError,ValueError,OSError):
-        return False
-    # This isolated installation has exactly one explicitly opted-in control
-    # binding; no other fixture may produce a grant.
-    return counts['entitlement_ready']>0 and counts['sub_granted']>0
+    actual=grant_status()
+    return actual is not None and fresh_grant_ready(actual[0],detail['device_number'],actual[1])
 wait('actual scoped QoS1 subscription granted before command',ready,60)
 assert observed()['writes']==0 and observed()['readbacks']==0
 cmds=api('GET','/api/v1/command/datas/'+device,tenant)
@@ -108,6 +105,9 @@ ids=[]
 for count,want in enumerate((True,False),start=1):
     prior=observed()['readbacks']
     sent_at=int(time.time())
+    if not ready():
+        print('FAIL_GATE CONTROL scoped QoS1 grant lost before command',flush=True)
+        raise RuntimeError('scoped grant lost; command not sent')
     mid=accepted(command(tenant,{'value':want}))
     assert mid not in ids;ids.append(mid)
     def complete():
