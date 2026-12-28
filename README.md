@@ -9,3 +9,6 @@ Homematic IP 和 BidCos-RF 计量通道直接连接 CCU，无需 Home Assistant�
 grid：IEC_POWER → power_w（W），IEC_ENERGY_COUNTER → energy_kwh（kWh）；plug：POWER → power_w，ENERGY_COUNTER Wh÷1000→energy_kwh；CURRENT mA÷1000→current_a；VOLTAGE→voltage_v、FREQUENCY→frequency_hz（仅存在时）；可选独立开关通道 STATE→relay_on（bool）。必需字段缺失/故障不伪造零，保留真实0、负功率；上报 observed_at 接收时间。
 ## 边界
 固定 XML-RPC read，解析限定 128KiB、拒绝 DOCTYPE/fault/重复成员/错误类型；支持 UTF-8 和 ISO-8859-1。禁止代理、跳转、任意 URL/方法；DNS 全地址允许列表、拒绝未指定/组播/链路本地；失联离线并退避恢复、解绑停止独立 worker。物理设备和实际平台验收状态见 docs/acceptance.md，未正式发布。
+
+## 监测 + 开关控制升级候选（仅本地评审）
+当前正式 1.0.1 的原功能和许可范围保持不变。本独立候选增加 HmIP-PSM 普通计量插座 opt-in 开关控制；指定通道、设备及平台授权、TLS 和独立输出状态读回见 [控制候选及验收](docs/control-candidate.md)。尚待真实 stock ThingsPanel 1.4.10 控制验收，不作为已发布控制功能宣传，不触及真机。

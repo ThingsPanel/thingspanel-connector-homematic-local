@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	sdk "github.com/thingspanel/device-connector-sdk-go"
+)
+
+const cmdPrefix = "plugin/homematic-local/devices/command/"
+
+var topicAtom = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+
+const maxCommandPayload = 1024
+const maxCommandIDs = 4096
+
+// Never expose the SDK's unauthenticated HTTP CommandHandler. Command ingress
+// is only the broker-granted exact per-device topic on its existing voucher
+// connection. Every write re-reads the authenticated platform binding.
+type psmControlSession struct {
+	ctx               context.Context
+	stop              context.CancelFunc
+	mu                sync.Mutex
+	seenMu            sync.Mutex
+	seen              map[string]bool
+	h                 *handler
+	id, token, number string
+	cfg               map[string]any
+	c                 endpointConfig
+	// test-only injection; production always uses setPSMRelay with system roots.
+	vendor func(context.Context, bool, func(context.Context) error) error
+}
+
+func controlOptIn(cfg map[string]any) bool { on, ok := cfg["control_enabled"].(bool); return ok && on }
+func controlBinding(cfg map[string]any) bool {
+	return value(cfg, "_platform_enabled") == "enabled" && value(cfg, "_platform_active") == "active" && topicAtom.MatchString(value(cfg, "_platform_device_number"))
+}
+func newPSMControlSession(ctx context.Context, h *handler, id, token string, c endpointConfig, cfg map[string]any) *psmControlSession {
+	if !controlOptIn(cfg) || !controlBinding(cfg) || h.info.BackendURL == "" || h.info.RuntimeToken == "" || h.info.ServiceIdentifier != "homematic-local" || token == "" || c.timeout > 10*time.Second || validateControlEndpoint(c, h.allow) != nil {
+		return nil
+	}
+	ctx, stop := context.WithCancel(ctx)
+	s := &psmControlSession{ctx: ctx, stop: stop, h: h, id: id, token: token, number: value(cfg, "_platform_device_number"), cfg: clone(cfg), c: c, seen: map[string]bool{}}
+	s.vendor = func(ctx context.Context, want bool, auth func(context.Context) error) error {
+		return setPSMRelay(ctx, c, h.allow, want, nil, auth)
+	}
+	return s
+}
+func (s *psmControlSession) Close() {
+	if s == nil {
+		return
+	}
+	s.stop()
+	s.mu.Lock()
+	s.mu.Unlock()
+}
+func (s *psmControlSession) Topic() string { return cmdPrefix + s.number + "/+" }
+func (s *psmControlSession) fresh(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	raw, e := sdk.NewPlatformClient(s.h.info, nil).ServiceAccessList(ctx)
+	if e != nil {
+		if sdk.IsAuthFailure(e) {
+			s.stop()
+		}
+		return errors.New("managed authorization unavailable")
+	}
+	var accesses []map[string]any
+	if json.Unmarshal(raw, &accesses) != nil {
+		return errors.New("invalid managed authorization")
+	}
+	count := 0
+	for _, a := range accesses {
+		voucher := parseMap(a["voucher"])
+		devices, _ := a["devices"].([]any)
+		for _, item := range devices {
+			d, _ := item.(map[string]any)
+			if value(d, "id") != s.id {
+				continue
+			}
+			count++
+			if count != 1 {
+				return errors.New("duplicate device binding")
+			}
+			cfg, tok := platformConfig(voucher, d)
+			// Exact original access voucher and independently authenticated identity,
+			// state, platform number and per-device voucher, not a command-supplied ID.
+			if tok != s.token || !sameConfig(s.cfg, cfg) || !controlOptIn(cfg) || !controlBinding(cfg) {
+				return errors.New("binding revoked or changed")
+			}
+		}
+	}
+	if count != 1 {
+		return errors.New("binding revoked")
+	}
+	return nil
+}
+func parsePowerCommand(payload []byte) (bool, error) {
+	bad := errors.New("unsupported power command")
+	if len(payload) > maxCommandPayload {
+		return false, bad
+	}
+	d := json.NewDecoder(bytes.NewReader(payload))
+	// Exactly method, params.value. Reject duplicates, unknown fields and
+	// trailing data (json.Unmarshal alone would accept duplicate keys).
+	toks := func(want json.Delim) bool { t, e := d.Token(); return e == nil && t == want }
+	if !toks('{') {
+		return false, bad
+	}
+	keys := map[string]bool{}
+	var got bool
+	for d.More() {
+		t, e := d.Token()
+		k, ok := t.(string)
+		if e != nil || !ok || keys[k] {
+			return false, bad
+		}
+		keys[k] = true
+		switch k {
+		case "method":
+			t, e = d.Token()
+			if e != nil || t != "set_power" {
+				return false, bad
+			}
+		case "params":
+			if !toks('{') {
+				return false, bad
+			}
+			t, e = d.Token()
+			if e != nil || t != "value" {
+				return false, bad
+			}
+			t, e = d.Token()
+			b, ok := t.(bool)
+			if e != nil || !ok || d.More() || !toks('}') {
+				return false, bad
+			}
+			got = b
+		default:
+			return false, bad
+		}
+	}
+	if !keys["method"] || !keys["params"] || !toks('}') {
+		return false, bad
+	}
+	if _, e := d.Token(); e != io.EOF {
+		return false, bad
+	}
+	return got, nil
+}
+func (s *psmControlSession) process(topic string, payload []byte, retained bool, ack func(string, bool)) {
+	if retained || s.ctx.Err() != nil {
+		return
+	}
+	base := cmdPrefix + s.number + "/"
+	if !strings.HasPrefix(topic, base) {
+		return
+	}
+	id := strings.TrimPrefix(topic, base)
+	if !topicAtom.MatchString(id) {
+		return
+	}
+	// Deduplicate before lock acquisition so retransmission of the active
+	// command cannot publish a premature failure. Busy distinct IDs fail once.
+	s.seenMu.Lock()
+	if s.seen[id] {
+		s.seenMu.Unlock()
+		return
+	}
+	if len(s.seen) >= maxCommandIDs {
+		s.seenMu.Unlock()
+		ack(id, false)
+		return
+	}
+	s.seen[id] = true
+	s.seenMu.Unlock()
+	// No command queue and no automatic retries.
+	if !s.mu.TryLock() {
+		ack(id, false)
+		return
+	}
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
+
+	want, e := parsePowerCommand(payload)
+	if e != nil {
+		ack(id, false)
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second)
+	defer cancel()
+	if s.fresh(ctx) != nil {
+		ack(id, false)
+		return
+	}
+	e = s.vendor(ctx, want, s.fresh)
+	if s.ctx.Err() != nil {
+		return
+	}
+	ack(id, e == nil)
+}
+func (s *psmControlSession) Handle(client mqtt.Client, msg mqtt.Message) {
+	s.process(msg.Topic(), msg.Payload(), msg.Retained(), func(id string, ok bool) {
+		payload := `{"result":1,"errcode":"not_confirmed"}`
+		if ok {
+			payload = `{"result":0}`
+		}
+		if s.ctx.Err() != nil {
+			return
+		}
+		t := client.Publish("devices/command/response/"+id, 1, false, payload)
+		_ = t.WaitTimeout(3 * time.Second)
+	})
+}
+func (s *psmControlSession) Subscribe(client mqtt.Client) {
+	if s == nil {
+		return
+	}
+	t := client.Subscribe(s.Topic(), 1, s.Handle)
+	if !t.WaitTimeout(4*time.Second) || t.Error() != nil {
+		s.stop()
+		return
+	}
+	if sub, ok := t.(*mqtt.SubscribeToken); !ok || sub.Result()[s.Topic()] != 1 {
+		s.stop()
+	}
+
+}

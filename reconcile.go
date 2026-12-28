@@ -67,16 +67,7 @@ func reconcileOnce(ctx context.Context, platform *sdk.PlatformClient, h *handler
 			if id == "" {
 				continue
 			}
-			cfg := clone(voucher)
-			protocol := parseMap(dev["protocol_config"])
-			cfg["remote_id"] = protocol["remote_id"]
-			// The platform may namespace its outer device_number; retain only the original discovery number.
-			delete(cfg, "device_number")
-			if n := value(protocol, "device_number"); n != "" {
-				cfg["device_number"] = n
-			}
-			deviceVoucher := parseMap(dev["voucher"])
-			token, _ := deviceVoucher["username"].(string)
+			cfg, token := platformConfig(voucher, dev)
 			if old, ok := current[id]; !ok || tokens[id] != token {
 				err = h.OnDeviceAdd(ctx, sdk.DeviceAddRequest{DeviceID: id, DeviceConfig: cfg, AccessToken: token})
 			} else if !sameConfig(old, cfg) {
@@ -117,3 +108,25 @@ func sameConfig(a, b map[string]any) bool {
 	return string(x) == string(y)
 }
 func getenv(k string) string { return strings.TrimSpace(os.Getenv(k)) }
+
+// Trust only identity and state returned by authenticated service/access/list;
+// voucher/protocol payloads cannot forge command target or enable status.
+func platformConfig(voucher map[string]any, dev map[string]any) (map[string]any, string) {
+	cfg := clone(voucher)
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	for _, key := range []string{"_platform_device_number", "_platform_enabled", "_platform_active", "device_number"} {
+		delete(cfg, key)
+	}
+	protocol := parseMap(dev["protocol_config"])
+	cfg["remote_id"] = protocol["remote_id"]
+	if n := value(protocol, "device_number"); n != "" {
+		cfg["device_number"] = n
+	}
+	cfg["_platform_device_number"] = value(dev, "device_number")
+	cfg["_platform_enabled"] = value(dev, "is_enabled")
+	cfg["_platform_active"] = value(dev, "activate_flag")
+	token, _ := parseMap(dev["voucher"])["username"].(string)
+	return cfg, token
+}
