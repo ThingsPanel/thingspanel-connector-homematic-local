@@ -1,0 +1,79 @@
+{
+  "app_sha256": "ecafb85bc5b85d15f5887eb083803cfaf1bd384bcd27d02797a0554904f571e5",
+  "catalog_sha256": "5adade0b617b27be1d1a10c71c1c07cb7a2a6d842817d20c5b9ba4617e4c4f29",
+  "catalog_version": "1.6.13",
+  "entries": 100,
+  "entry": {
+    "args": [],
+    "delivery": "on-demand",
+    "description": "Homematic CCU \u672c\u5730\u8ba1\u91cf\u76d1\u6d4b\uff1b\u660e\u786e\u6388\u6743 HmIP-PSM \u666e\u901a\u63d2\u5ea7\u5f00\u5173\u63a7\u5236\uff0c\u72ec\u7acb\u8f93\u51fa\u53cd\u9988\uff08ThingsPanel 1.4.10 \u5408\u6210\u5e73\u53f0\u9a8c\u6536\uff0c\u672a\u8fdb\u884c\u771f\u673a\u9a8c\u6536\uff09",
+    "display_name": "Homematic CCU \u672c\u5730\u76d1\u6d4b\u4e0e\u6388\u6743\u63d2\u5ea7\u5f00\u5173 [homematic-local]",
+    "entrypoint": "/app",
+    "env": [
+      "CONNECTOR_SERVICE_IDENTIFIER=homematic-local",
+      "CONNECTOR_INSTANCE_ID=homematic-local-1",
+      "THINGSPANEL_BACKEND_URL=http://backend:9999",
+      "TP_MQTT_BROKER=tcp://mosquitto:1883",
+      "SERVICE_SYNC_INTERVAL=10s"
+    ],
+    "env_user": {
+      "HOMEMATIC_ALLOWED_CIDRS": {
+        "description": "Operator-approved exact device/API destination CIDRs, comma separated; /0 forbidden. No shared management or cloud metadata networks. Required explicit value.",
+        "pattern": "[0-9A-Fa-f:.]+/(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])(?: *, *[0-9A-Fa-f:.]+/(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))*",
+        "required": true,
+        "secret": false
+      }
+    },
+    "health": {
+      "path": "/health",
+      "port": 9001
+    },
+    "id": "homematic-local",
+    "identity": {
+      "token_env": "TP_PLUGIN_RUNTIME_TOKEN"
+    },
+    "image_archive_sha256": "07ca9f3ba06351c09dd2c7b9c6496a19cc98bd0bbc1a73734659faa66702cda5",
+    "image_archive_size": 6768640,
+    "image_id": "sha256:9ed8de5f732821172cd67545b536ec935bc93c3810b1cc25045a7ba0ac09166b",
+    "image_platform": "linux/amd64",
+    "installer_commit": "a31cc9c214397724107023481584d01021979428",
+    "kind": "service",
+    "platform": {
+      "binding": "none",
+      "http_port": 9001,
+      "network_alias": "homematic-local",
+      "service_identifier": "homematic-local",
+      "service_plugin": {
+        "config": {
+          "http_address": "{alias}:{http_port}",
+          "sub_topic_prefix": "plugin/homematic-local/"
+        },
+        "description": "Homematic CCU \u672c\u5730\u8ba1\u91cf\u76d1\u6d4b\uff1b\u660e\u786e\u6388\u6743 HmIP-PSM \u666e\u901a\u63d2\u5ea7\u5f00\u5173\u63a7\u5236\uff0c\u72ec\u7acb\u8f93\u51fa\u53cd\u9988\uff08ThingsPanel 1.4.10 \u5408\u6210\u5e73\u53f0\u9a8c\u6536\uff0c\u672a\u8fdb\u884c\u771f\u673a\u9a8c\u6536\uff09",
+        "name": "Homematic CCU \u672c\u5730\u76d1\u6d4b\u4e0e\u6388\u6743\u63d2\u5ea7\u5f00\u5173 [homematic-local]",
+        "service_type": 2
+      }
+    },
+    "source_commit": "a1ab86ebeb09bb52fa2e065ebaf937877c458489",
+    "version": "1.0.2"
+  },
+  "license_file_sha256": {
+    "licenses/README.md": "2287d7fd70972bf193579783c4e80067342261b0b87cebf409095d9460217440",
+    "licenses/eclipse-paho-LICENSE.txt": "e2bcf9854f46a58b6e6f014d64e102a6b4e35a87d117094903e66fb68454a3fd",
+    "licenses/eclipse-paho-NOTICE.md": "91b47f681f03af6b4b6ab9cdce0fc773e522693eca729ed9a56c6178dc1e6323",
+    "licenses/evcc-reference-MIT.txt": "c2c931924d5eb62fc90d393e3567a5f41ae249b71ff491abd4b3999cee09f194",
+    "licenses/go-stdlib-LICENSE.txt": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
+    "licenses/go-stdlib-PATENTS.txt": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+    "licenses/golang-net-LICENSE.txt": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
+    "licenses/golang-net-PATENTS.txt": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+    "licenses/golang-sync-LICENSE.txt": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067",
+    "licenses/golang-sync-PATENTS.txt": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+    "licenses/gorilla-websocket-LICENSE.txt": "2be1b548b0387ca8948e1bb9434e709126904d15f622cc2d0d8e7f186e4d122d",
+    "licenses/sdk/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "licenses/sdk/LICENSE_SCOPE.md": "33bac5688a6e1e280af73815822fe749663efe1bf70e610526cef19cbbb4cbcd",
+    "licenses/thingspanel-first-party/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "licenses/thingspanel-first-party/LICENSE_SCOPE.md": "f84d4b81b1a08a129317a14c11d192fe0bd212c8c2f220c20c50e1f1308c3dfe",
+    "licenses/thingspanel-first-party/NOTICE": "0d7765327b8b74cb455dce2a8f4a0f9f8fc1e9806dab23d479d68085559a8fc3"
+  },
+  "release_tag": "plugin-connectors-v1.0.17",
+  "sig_sha256": "3fde4b9627bbbb583fd39fed51b8cee050fadffbb942f435b18c58e31a00dedd"
+}

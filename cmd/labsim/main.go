@@ -12,12 +12,16 @@ import (
 )
 
 const device = "TESTCCU123"
+const legacyDevice = "LEQ1234567"
 
 func member(name, typ, val string) string {
 	return "<member><name>" + name + "</name><value><" + typ + ">" + val + "</" + typ + "></value></member>"
 }
 func body(port string, ch int) string {
 	return fmt.Sprintf(`<?xml version="1.0"?><methodCall><methodName>getParamset</methodName><params><param><value><string>%s:%d</string></value></param><param><value><string>VALUES</string></value></param></params></methodCall>`, device, ch)
+}
+func legacyBody(ch int) string {
+	return fmt.Sprintf(`<?xml version="1.0"?><methodCall><methodName>getParamset</methodName><params><param><value><string>%s:%d</string></value></param><param><value><string>VALUES</string></value></param></params></methodCall>`, legacyDevice, ch)
 }
 func serve(profile, path string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,12 +42,27 @@ func serve(profile, path string) http.Handler {
 			return
 		}
 		phase := f["phase"]
-		if phase != "baseline" && phase != "recovery" {
+		if phase != "baseline" && phase != "recovery" && !(profile == "bidcos-pmsw1" && phase == "missing") {
 			w.WriteHeader(503)
 			return
 		}
 		var fields string
-		if profile == "grid" && string(b) == body(profile, 1) {
+		if profile == "bidcos-pmsw1" && string(b) == legacyBody(2) {
+			power, energy, current, voltage, freq := "123.75", "4567.8", "537.9", "230.5", "49.97"
+			if phase == "recovery" {
+				power, energy, current, voltage, freq = "0", "4568.5", "0", "229.9", "50.02"
+			}
+			fields = member("ENERGY_COUNTER", "double", energy) + member("CURRENT", "double", current) + member("VOLTAGE", "double", voltage) + member("FREQUENCY", "double", freq)
+			if phase != "missing" {
+				fields += member("POWER", "double", power)
+			}
+		} else if profile == "bidcos-pmsw1" && string(b) == legacyBody(1) {
+			state := "1"
+			if phase == "recovery" {
+				state = "0"
+			}
+			fields = member("STATE", "boolean", state)
+		} else if profile == "grid" && string(b) == body(profile, 1) {
 			power, energy := "-125", "123.5"
 			if phase == "recovery" {
 				power = "0"
@@ -72,10 +91,20 @@ func serve(profile, path string) http.Handler {
 	})
 }
 func main() {
-	go runControlFixture()
 	path := os.Getenv("P019_LAB_STATE")
 	if path == "" {
 		log.Fatal("state path required")
+	}
+	mode := os.Getenv("TP819_P019_MONITOR_MODEL")
+	switch mode {
+	case "hm-es-pmsw1-pl":
+		s := http.Server{Addr: ":2001", Handler: serve("bidcos-pmsw1", path), ReadHeaderTimeout: 3 * time.Second}
+		log.Fatal(s.ListenAndServe())
+		return
+	case "", "baseline":
+		go runControlFixture()
+	default:
+		log.Fatal("unsupported test monitor model")
 	}
 	go func() {
 		s := http.Server{Addr: ":2001", Handler: serve("grid", path), ReadHeaderTimeout: 3 * time.Second}

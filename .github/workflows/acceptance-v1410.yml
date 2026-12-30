@@ -12,6 +12,12 @@ on:
         required: false
         type: string
         default: ''
+      monitor_model:
+        description: 'Optional independent legacy meter model coverage; default original controls'
+        required: false
+        type: choice
+        options: [baseline, hm-es-pmsw1-pl]
+        default: baseline
 permissions:
   contents: read
 jobs:
@@ -20,6 +26,7 @@ jobs:
     timeout-minutes: 50
     env:
       TP819_PROJECT: tp819-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      TP819_P019_MONITOR_MODEL: ${{ inputs.monitor_model }}
       TP819_CANDIDATE_REF: ${{ inputs.candidate_ref }}
       TP819_CANDIDATE_CONFIG: ${{ inputs.candidate_config }}
     steps:
@@ -35,7 +42,7 @@ jobs:
           # identities must also be owned by root for cap_drop: ALL containers.
           # Use the disposable runner's root install path, not permissive chmod.
           rc=0
-          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_OS=$RUNNER_OS" "RUNNER_ARCH=$RUNNER_ARCH" "RUNNER_TEMP=$RUNNER_TEMP" "TP819_PROJECT=$TP819_PROJECT" "TP819_LAB_DIR=$TP819_LAB_DIR" "TP819_EVIDENCE=$TP819_EVIDENCE" "TP819_CANDIDATE_REF=$TP819_CANDIDATE_REF" "TP819_CANDIDATE_CONFIG=$TP819_CANDIDATE_CONFIG" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory "GIT_CONFIG_VALUE_0=$PWD" bash ci/v1410/run.sh || rc=$?
+          sudo env "PATH=$PATH" "GITHUB_ACTIONS=$GITHUB_ACTIONS" "RUNNER_OS=$RUNNER_OS" "RUNNER_ARCH=$RUNNER_ARCH" "RUNNER_TEMP=$RUNNER_TEMP" "TP819_PROJECT=$TP819_PROJECT" "TP819_LAB_DIR=$TP819_LAB_DIR" "TP819_EVIDENCE=$TP819_EVIDENCE" "TP819_CANDIDATE_REF=$TP819_CANDIDATE_REF" "TP819_CANDIDATE_CONFIG=$TP819_CANDIDATE_CONFIG" "TP819_P019_MONITOR_MODEL=$TP819_P019_MONITOR_MODEL" "GITHUB_REPOSITORY=$GITHUB_REPOSITORY" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory "GIT_CONFIG_VALUE_0=$PWD" bash ci/v1410/run.sh || rc=$?
           # Hand only the sanitized artifact and its directories back to runner.
           if sudo test -f "$TP819_EVIDENCE/acceptance.txt"; then
             sudo chown "$(id -u):$(id -g)" "$(dirname "$TP819_LAB_DIR")" "$TP819_EVIDENCE" "$TP819_EVIDENCE/acceptance.txt"

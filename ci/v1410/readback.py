@@ -4,8 +4,12 @@ from lab_api import *
 from math import isclose
 admin, tenant=init()
 state=read_private('p019-bound-ids.json')
-assert set(state)=={'GRID','PLUG','CONTROL'}
-state.pop('CONTROL')
+model=os.environ.get('TP819_P019_MONITOR_MODEL','baseline')
+assert model in ('baseline','hm-es-pmsw1-pl')
+if model=='hm-es-pmsw1-pl': assert set(state)=={'PLUG'}
+else:
+    assert set(state)=={'GRID','PLUG','CONTROL'}
+    state.pop('CONTROL')
 
 def equal_number(v,w):
     return (v is w) if isinstance(w,bool) else not isinstance(v,bool) and isinstance(v,(float,int)) and isclose(v,w,rel_tol=0,abs_tol=1e-8)
@@ -52,9 +56,22 @@ for task,info in state.items():
 # Advance only our synthetic upstream, then require actual new stored values and both online.
 fixture=ROOT.parent/'private'/'fixture-state'/'state.json'
 tmp=fixture.with_suffix('.tmp')
-tmp.write_text(json.dumps({'phase':'recovery'}))
-tmp.chmod(0o644)
-tmp.replace(fixture)
+def phase(name):
+    tmp.write_text(json.dumps({'phase':name}))
+    tmp.chmod(0o644)
+    tmp.replace(fixture)
+if model=='hm-es-pmsw1-pl':
+    info=state['PLUG'];did=info['device_id']
+    def snapshot():
+        now=int(time.time())
+        c=api('GET','/api/v1/telemetry/datas/current/'+did,tenant)
+        h={k:api('GET','/api/v1/telemetry/datas/history',tenant,query={'device_id':did,'key':k,'start_time':now-600,'end_time':now+1}) for k in info['expected']}
+        return sorted(json.dumps(x,sort_keys=True) for x in c),{k:sorted(json.dumps(x,sort_keys=True) for x in rows) for k,rows in h.items()}
+    for invalid in ('missing','fault'):
+        phase(invalid);time.sleep(8);before=snapshot()
+        time.sleep(12);assert snapshot()==before and current(info)
+        print('PASS PLUG '+invalid+' no new measurements',flush=True)
+phase('recovery')
 for task,info in state.items():
     info['expected']=info['recovery']
     wait_for(task+' exact recovery current values through tenant API',lambda:current(info))
@@ -65,4 +82,12 @@ for task,info in state.items():
 for task,info in state.items():
     api('DELETE','/api/v1/device/'+info['device_id'],tenant)
     wait_for(task+' unbound device discovery',lambda:discovered(info,False),90)
+if model=='hm-es-pmsw1-pl':
+    install=read_private('p019-install-evidence.json')
+    ep='/api/v1/plugin/installs/'+install['id']
+    api('POST',ep+'/disable',admin,{})
+    def disabled():
+        row=api('GET',ep,admin)
+        return row.get('desired')=='disabled' and row.get('state')=='installed'
+    wait_for('PLUG normal plugin disable',disabled,90)
 print('PASS all expected current/history/online/unbind gates')

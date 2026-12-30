@@ -9,15 +9,20 @@ pid=plugin['id']
 form=api('GET','/api/v1/service/access/voucher/form',tenant,query={'service_plugin_id':pid})
 assert 'meterchannel' in json.dumps(form) and 'statechannel' in json.dumps(form) and 'control_enabled' not in json.dumps(form)
 state={}
-for task,profile,port,meter,expected,recovery in [
+model=os.environ.get("TP819_P019_MONITOR_MODEL","baseline")
+assert model in ("baseline","hm-es-pmsw1-pl")
+profiles=[
     ('GRID','grid',2001,1,{'power_w':-125,'energy_kwh':123.5},{'power_w':0,'energy_kwh':124.25}),
     ('PLUG','plug',2010,6,{'power_w':250,'energy_kwh':3.5,'current_a':2.25,'relay_on':True},{'power_w':0,'energy_kwh':3.75,'current_a':0,'relay_on':False}),
-    ('CONTROL','plug',42010,6,{'power_w':0,'energy_kwh':3.5,'current_a':0,'relay_on':False},None)]:
-    serial='00000000000001' if task=='CONTROL' else 'TESTCCU123'
+    ('CONTROL','plug',42010,6,{'power_w':0,'energy_kwh':3.5,'current_a':0,'relay_on':False},None)]
+if model=='hm-es-pmsw1-pl':
+    profiles=[('PLUG','plug',2001,2,{'power_w':123.75,'energy_kwh':4.5678,'current_a':0.5379,'voltage_v':230.5,'frequency_hz':49.97,'relay_on':True},{'power_w':0,'energy_kwh':4.5685,'current_a':0,'voltage_v':229.9,'frequency_hz':50.02,'relay_on':False})]
+for task,profile,port,meter,expected,recovery in profiles:
+    serial='LEQ1234567' if model=='hm-es-pmsw1-pl' else ('00000000000001' if task=='CONTROL' else 'TESTCCU123')
     number='hm-'+hashlib.sha256(('172.31.219.240:'+str(port)+'\x00'+serial+':'+str(meter)).encode()).hexdigest()[:32]
     name='TP819-LAB-P019-'+task
     cfg={'host':'172.31.219.240','port':port,'profile':profile,'device':serial,'meterchannel':meter,'user':'fixture-user','password':'fixture-password','interval_seconds':5,'timeout_seconds':4}
-    if profile=='plug': cfg['switchchannel']=3
+    if profile=='plug': cfg['switchchannel']=1 if model=='hm-es-pmsw1-pl' else 3
     if task=='CONTROL': cfg.update({'scheme':'https','statechannel':2,'timeout_seconds':10})
     voucher=json.dumps(cfg)
     aid=api('POST','/api/v1/service/access',tenant,{'name':name,'service_plugin_id':pid,'voucher':voucher})['id']
@@ -34,6 +39,7 @@ for task,profile,port,meter,expected,recovery in [
         tid=hits[0]['id']
     fields=[('power_w','W','Number'),('energy_kwh','kWh','Number')]
     if profile=='plug': fields += [('current_a','A','Number'),('relay_on','','Boolean')]
+    if model=='hm-es-pmsw1-pl': fields += [('voltage_v','V','Number'),('frequency_hz','Hz','Number')]
     for k,u,typ in fields:
         api('POST','/api/v1/device/model/telemetry',tenant,{'data_identifier':k,'data_name':k,'unit':u,'data_type':typ,'read_write_flag':'R','description':'Synthetic fixture field','device_template_id':tid})
     if task=='CONTROL':
@@ -52,5 +58,5 @@ for task,profile,port,meter,expected,recovery in [
     assert 'control_enabled' not in cfg
     state[task]={'device_id':bound['id'],'device_number':number,'voucher':voucher,'expected':expected,'recovery':recovery,'config_id':cid,'access_id':aid,'actual_device_number':detail['device_number'],'tenant_id':detail['tenant_id']}
     save_private('p019-bound-ids.json',state)
-assert len({v['device_id'] for v in state.values()})==3
+assert len({v['device_id'] for v in state.values()})==len(profiles)
 print('BIND COMPLETE')
